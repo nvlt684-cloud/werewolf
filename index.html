@@ -71,7 +71,7 @@
     <section id="view-home" class="space-y-5">
       <div class="glass rounded-3xl p-6 text-center space-y-2">
         <h1 class="font-serif-tc text-3xl font-black text-amber-50 sm:text-4xl">多手機連線・同時開多局</h1>
-        <p class="text-sm text-stone-300">建立房間時可自由選擇「有主持人」或「無主持人（房主一起玩，系統自動主持夜晝流程與投票）」。</p>
+        <p class="text-sm text-stone-300">支援有主持人／無主持人模式。無主持人模式下每人依序發言 60 秒（可按結束發言提前結束），結束後直接進入 120 秒投票（全員投完提前結算，採屠邊與狼刀在先規則）。</p>
       </div>
 
       <div class="grid gap-5 md:grid-cols-2">
@@ -102,12 +102,12 @@
             </div>
             <div id="createTimersBox" class="hidden grid grid-cols-2 gap-2.5">
               <div>
-                <label class="text-xs text-stone-400">發言時間（秒）</label>
-                <input id="inputSpeechSec" type="number" min="15" max="600" value="60" class="mt-1 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-amber-400" />
+                <label class="text-xs text-stone-400">個人發言（秒）</label>
+                <input id="inputSpeechSec" type="number" min="15" max="300" value="60" class="mt-1 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-amber-400" />
               </div>
               <div>
-                <label class="text-xs text-stone-400">自由討論（秒）</label>
-                <input id="inputDiscussSec" type="number" min="15" max="600" value="120" class="mt-1 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-amber-400" />
+                <label class="text-xs text-stone-400">投票時間（秒）</label>
+                <input id="inputVoteSec" type="number" min="30" max="300" value="120" class="mt-1 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white outline-none focus:border-amber-400" />
               </div>
             </div>
             <button id="btnCreateRoom" type="button" class="btn-gold w-full rounded-xl py-3 text-sm">建立新房間</button>
@@ -159,7 +159,7 @@
         </div>
         <div class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-serif-tc text-base font-bold text-amber-100">角色配置（全部 24 種）</h3>
+            <h3 class="font-serif-tc text-base font-bold text-amber-100">角色配置（全部 28 種）</h3>
             <div class="flex flex-wrap gap-1.5">
               <button id="btnHostBalance" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-amber-200">依人數智慧配置</button>
               <button id="btnHostFillVillager" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-emerald-200">補齊平民</button>
@@ -235,9 +235,9 @@
           <button id="btnPlOwnerClear" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs">歸零</button>
           <div class="flex items-center gap-1.5 text-[11px] text-stone-300">
             <span>發言</span>
-            <input id="plOwnerSpeechSec" type="number" min="15" max="600" value="60" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
-            <span>秒・討論</span>
-            <input id="plOwnerDiscussSec" type="number" min="15" max="600" value="120" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
+            <input id="plOwnerSpeechSec" type="number" min="15" max="300" value="60" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
+            <span>秒・投票</span>
+            <input id="plOwnerVoteSec" type="number" min="30" max="300" value="120" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
             <span>秒</span>
           </div>
           <button id="btnPlOwnerStart" type="button" class="btn-gold rounded-lg px-4 py-1 text-xs ml-auto">開始發牌</button>
@@ -319,6 +319,10 @@
       gravekeeper: { id: 'gravekeeper', name: '守墓人', cat: 'god', teamLabel: '神職・好人', badge: 'bg-teal-950/85 text-teal-200 border border-teal-400/50', short: '每晚得知前一天白天被放逐者是否為狼人。' },
       crow: { id: 'crow', name: '烏鴉', cat: 'god', teamLabel: '神職・好人', badge: 'bg-slate-900/85 text-sky-200 border border-slate-400/50', short: '每晚誹謗一人，使其隔天白天投票額外多 1 票。' },
       magician: { id: 'magician', name: '魔術師', cat: 'god', teamLabel: '神職・好人', badge: 'bg-fuchsia-950/85 text-fuchsia-200 border border-fuchsia-400/50', short: '每晚交換兩人的號碼，使當晚針對兩人的技能互換。' },
+      fortune_teller: { id: 'fortune_teller', name: '占卜師', cat: 'god', teamLabel: '神職・好人', badge: 'bg-indigo-950/85 text-indigo-200 border border-indigo-400/50', short: '指定一位玩家，綁定左右共三人，狼人當晚只能殺此三人。' },
+      bear_tamer: { id: 'bear_tamer', name: '訓熊師', cat: 'god', teamLabel: '神職・好人', badge: 'bg-amber-950/85 text-amber-200 border border-amber-400/50', short: '查驗身邊兩位角色，隔日宣告熊是否咆哮。' },
+      elder_silence: { id: 'elder_silence', name: '禁言長老', cat: 'god', teamLabel: '神職・好人', badge: 'bg-slate-900/85 text-amber-100 border border-slate-400/50', short: '每晚禁言一位玩家，使其隔天無法發言。' },
+      demon_hunter: { id: 'demon_hunter', name: '獵魔人', cat: 'god', teamLabel: '神職・好人', badge: 'bg-rose-950/85 text-amber-100 border border-rose-400/50', short: '每晚可狩獵一位玩家；若為狼則狼死，若為好人則自己死。' },
       villager: { id: 'villager', name: '平民', cat: 'villager', teamLabel: '平民・好人', badge: 'bg-stone-800/80 text-stone-200 border border-stone-400/40', short: '無特殊技能，靠推理與投票放逐狼人。' },
       elder: { id: 'elder', name: '老人', cat: 'villager', teamLabel: '平民・好人', badge: 'bg-stone-800/85 text-amber-100 border border-amber-300/40', short: '擁有兩條命防狼殺；被好人投死則全神職失能。' },
       cupid: { id: 'cupid', name: '丘比特', cat: 'third', teamLabel: '第三方／特殊', badge: 'bg-pink-950/85 text-pink-200 border border-pink-400/50', short: '首夜連結兩名情侶；若為人狼戀則成第三方陣營。' },
@@ -513,22 +517,29 @@
 
         const rSet = new Set(r.activeRoleSet || []);
         const steps = ['天黑請閉眼。'];
-        if (rSet.has('thief')) steps.push('【首夜】盜賊睜眼選牌。');
-        if (rSet.has('cupid')) steps.push('【首夜】丘比特連結情侶。');
-        if (rSet.has('wild_child')) steps.push('【首夜】野孩子選榜樣。');
-        if (rSet.has('magician')) steps.push('魔術師交換號碼。');
-        if (rSet.has('guard')) steps.push('守衛守護一人。');
-        steps.push('狼人陣營襲擊目標。');
-        if (rSet.has('wolf_beauty')) steps.push('狼美人魅惑一人。');
-        if (rSet.has('gargoyle')) steps.push('石像鬼查驗具體身分。');
-        if (rSet.has('witch')) steps.push('女巫決定解藥 / 毒藥。');
-        if (rSet.has('seer')) steps.push('預言家查驗陣營。');
-        if (rSet.has('psychic')) steps.push('通靈師查驗具體身分。');
-        if (rSet.has('dreamer')) steps.push('攝夢人選擇夢遊者。');
-        if (rSet.has('gravekeeper')) steps.push('守墓人確認昨日放逐者。');
-        if (rSet.has('crow')) steps.push('烏鴉誹謗一人。');
-        if (rSet.has('piper')) steps.push('吹笛者魅惑兩人。');
-        steps.push('天亮宣布死訊，開始發言與投票。');
+        if (rSet.has('fortune_teller')) steps.push('占卜師：指定一位玩家，綁定左右共三人（狼人只能殺此三人）。');
+        if (rSet.has('thief')) steps.push('【僅首夜】盜賊：換牌。');
+        if (rSet.has('cupid')) steps.push('【僅首夜】丘比特：指定情侶。');
+        if (rSet.has('wild_child')) steps.push('【僅首夜】野孩子：選擇榜樣。');
+        if (rSet.has('guard')) steps.push('守衛：守護一位玩家。');
+        if (rSet.has('magician')) steps.push('魔術師：交換兩位玩家的號碼。');
+        steps.push('狼人：睜眼相認並指定殺死一位玩家。');
+        if (rSet.has('wolf_beauty')) steps.push('狼美人：魅惑一位玩家。');
+        if (rSet.has('hidden_wolf')) steps.push('隱狼：首夜告知同伴；其他狼死後可刀人。');
+        if (rSet.has('gargoyle')) steps.push('石像鬼：查看一位角色；其他狼死後可刀人。');
+        if (rSet.has('witch')) steps.push('女巫：選擇解藥和毒藥。');
+        if (rSet.has('seer')) steps.push('預言家：查看一位陣營（隱狼顯示好人）。');
+        if (rSet.has('psychic')) steps.push('通靈師：查看一位具體身分。');
+        if (rSet.has('gravekeeper')) steps.push('守墓人：得知昨日被投票出局者陣營。');
+        if (rSet.has('bear_tamer')) steps.push('訓熊師：查驗身邊兩位，隔日宣告是否咆哮。');
+        if (rSet.has('elder_silence')) steps.push('禁言長老：禁言一位玩家。');
+        if (rSet.has('dreamer')) steps.push('攝夢人：指定夢遊者。');
+        if (rSet.has('demon_hunter')) steps.push('獵魔人：狩獵一位玩家。');
+        if (rSet.has('crow')) steps.push('烏鴉：詛咒一位玩家。');
+        if (rSet.has('piper')) steps.push('吹笛者：魅惑兩人。');
+        if (rSet.has('hunter')) steps.push('獵人：確認白天死亡時要帶誰。');
+        if (rSet.has('wolf_king')) steps.push('狼王：確認白天死亡時要帶誰。');
+        steps.push('天亮：首日選警長 → 宣布死訊 → 個人發言 → 投票（平票PK）。');
         document.getElementById('hostNightSteps').innerHTML = steps.map(s => `<li>${s}</li>`).join('');
 
         document.getElementById('hostWitchBox').classList.toggle('hidden', !rSet.has('witch'));
@@ -550,7 +561,7 @@
       document.getElementById('plPhaseLabel').textContent = r.phaseLabel + (r.readyProgress ? ` (${r.readyProgress.done}/${r.readyProgress.total})` : '');
       const cdBadge = document.getElementById('plCountdownBadge');
       if (plCountdownInterval) { clearInterval(plCountdownInterval); plCountdownInterval = null; }
-      if (!r.withHost && r.phaseEndsAt && (r.autoPhase === 'day_speak' || r.autoPhase === 'day_discuss')) {
+      if (!r.withHost && r.phaseEndsAt && (r.autoPhase === 'day_speak' || r.autoPhase === 'day_vote')) {
         const updateCd = () => {
           const left = Math.max(0, Math.ceil((r.phaseEndsAt - Date.now()) / 1000));
           const m = String(Math.floor(left / 60)).padStart(2, '0');
@@ -577,7 +588,7 @@
       if (showOwnerConfig) {
         document.getElementById('plOwnerCountBadge').textContent = `已加入 ${r.players.length} 人／已配 ${getCountsTotal(r.counts)} 張卡`;
         document.getElementById('plOwnerSpeechSec').value = r.speechDurationSec || 60;
-        document.getElementById('plOwnerDiscussSec').value = r.discussDurationSec || 120;
+        document.getElementById('plOwnerVoteSec').value = r.voteDurationSec || 120;
         renderRolePicker(document.getElementById('plOwnerRoleFilters'), document.getElementById('plOwnerRoleGrid'), r);
       }
 
@@ -621,17 +632,11 @@
           skip.textContent = '不用藥跳過';
           skip.addEventListener('click', () => send({ type: 'player_action', action: 'skip' }));
           ctrl.appendChild(skip);
-        } else if (ap.kind === 'day_speak') {
+        } else if (ap.kind === 'day_speak_self') {
           const b = document.createElement('button');
-          b.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm';
+          b.className = 'btn-gold w-full sm:w-auto rounded-xl px-6 py-3 text-base font-black shadow-lg';
           b.textContent = '結束發言';
           b.addEventListener('click', () => send({ type: 'player_action', action: 'end_speech' }));
-          ctrl.appendChild(b);
-        } else if (ap.kind === 'day_discuss') {
-          const b = document.createElement('button');
-          b.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm';
-          b.textContent = '結束自由討論（準備投票）';
-          b.addEventListener('click', () => send({ type: 'player_action', action: 'end_discuss' }));
           ctrl.appendChild(b);
         } else if (ap.targets) {
           ap.targets.forEach(t => {
@@ -677,10 +682,10 @@
       document.getElementById('plPlayersGrid').innerHTML = r.players.map(p => {
         const rm = p.role ? ROLES[p.role] : null;
         return `
-          <div class="rounded-xl border p-3 ${p.alive ? 'border-white/15 bg-black/30' : 'border-white/5 bg-black/15 opacity-45 grayscale'}">
+          <div class="rounded-xl border p-3 ${p.isSpeaking ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50' : (p.alive ? 'border-white/15 bg-black/30' : 'border-white/5 bg-black/15 opacity-45 grayscale')}">
             <div class="flex items-center justify-between text-xs">
-              <span class="font-bold text-amber-100">${p.seat}號 ${p.name}${p.isOwner ? ' ★' : ''}</span>
-              <span class="${p.alive ? 'text-emerald-300' : 'text-rose-300'}">${p.alive ? '存活' : '出局'}</span>
+              <span class="font-bold text-amber-100">${p.seat}號 ${p.name}${p.isOwner ? ' ★' : ''}${p.isSpeaking ? ' 🎙️' : ''}</span>
+              <span class="${p.isSpeaking ? 'text-amber-300 font-bold' : (p.alive ? 'text-emerald-300' : 'text-rose-300')}">${p.isSpeaking ? '發言中' : (p.alive ? '存活' : '出局')}</span>
             </div>
             ${rm ? `<div class="mt-1 text-[11px] font-semibold text-amber-200">${rm.name}</div>` : ''}
           </div>`;
@@ -723,8 +728,8 @@
         const hostName = document.getElementById('inputHostName').value.trim() || (createWithHost ? '主持人' : '房主');
         const targetCount = Number(document.getElementById('inputCreateCount').value) || 6;
         const speechDurationSec = Number(document.getElementById('inputSpeechSec').value) || 60;
-        const discussDurationSec = Number(document.getElementById('inputDiscussSec').value) || 120;
-        send({ type: 'create_room', hostName, targetCount, withHost: createWithHost, speechDurationSec, discussDurationSec });
+        const voteDurationSec = Number(document.getElementById('inputVoteSec').value) || 120;
+        send({ type: 'create_room', hostName, targetCount, withHost: createWithHost, speechDurationSec, voteDurationSec });
       });
 
       document.getElementById('btnJoinRoom').addEventListener('click', () => {
@@ -780,8 +785,8 @@
       document.getElementById('plOwnerSpeechSec').addEventListener('change', (e) => {
         send({ type: 'update_config', speechDurationSec: Number(e.target.value) || 60 });
       });
-      document.getElementById('plOwnerDiscussSec').addEventListener('change', (e) => {
-        send({ type: 'update_config', discussDurationSec: Number(e.target.value) || 120 });
+      document.getElementById('plOwnerVoteSec').addEventListener('change', (e) => {
+        send({ type: 'update_config', voteDurationSec: Number(e.target.value) || 120 });
       });
       document.getElementById('btnPlOwnerStart').addEventListener('click', () => send({ type: 'start_game' }));
       document.getElementById('btnOwnerForceNext').addEventListener('click', () => send({ type: 'owner_force_next' }));

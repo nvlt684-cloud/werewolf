@@ -8,12 +8,13 @@ const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const PORT = Number(process.env.PORT || 3000);
-const ROOM_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours inactivity cleanup
+const ROOM_TTL_MS = 1000 * 60 * 60 * 6;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const ROLE_IDS = [
   'werewolf', 'wolf_king', 'white_wolf_king', 'wolf_beauty', 'hidden_wolf', 'evil_knight', 'gargoyle',
   'seer', 'witch', 'hunter', 'guard', 'idiot', 'knight', 'psychic', 'dreamer', 'gravekeeper', 'crow', 'magician',
+  'fortune_teller', 'bear_tamer', 'elder_silence', 'demon_hunter',
   'villager', 'elder',
   'cupid', 'thief', 'wild_child', 'piper'
 ];
@@ -22,14 +23,23 @@ const WOLF_ROLES = new Set([
   'werewolf', 'wolf_king', 'white_wolf_king', 'wolf_beauty', 'hidden_wolf', 'evil_knight', 'gargoyle'
 ]);
 
+const VILLAGER_ROLES = new Set(['villager', 'elder']);
+const THIRD_ROLES = new Set(['cupid', 'thief', 'wild_child', 'piper']);
+
 const ROLE_NAMES = {
   werewolf: '狼人', wolf_king: '狼王', white_wolf_king: '白狼王', wolf_beauty: '狼美人',
   hidden_wolf: '隱狼', evil_knight: '惡靈騎士', gargoyle: '石像鬼',
   seer: '預言家', witch: '女巫', hunter: '獵人', guard: '守衛', idiot: '白癡',
   knight: '騎士', psychic: '通靈師', dreamer: '攝夢人', gravekeeper: '守墓人',
-  crow: '烏鴉', magician: '魔術師', villager: '平民', elder: '老人',
+  crow: '烏鴉', magician: '魔術師', fortune_teller: '占卜師', bear_tamer: '訓熊師',
+  elder_silence: '禁言長老', demon_hunter: '獵魔人',
+  villager: '平民', elder: '老人',
   cupid: '丘比特', thief: '盜賊', wild_child: '野孩子', piper: '吹笛者'
 };
+
+function isGodRole(role) {
+  return role && !WOLF_ROLES.has(role) && !VILLAGER_ROLES.has(role) && !THIRD_ROLES.has(role);
+}
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
@@ -39,7 +49,6 @@ app.get('/health', (_req, res) => {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
-
 const rooms = new Map();
 
 function generateRoomCode() {
@@ -97,7 +106,7 @@ function sanitizeName(raw, fallback) {
   return s || fallback;
 }
 
-function sanitizeSeconds(raw, fallback, min = 15, max = 600) {
+function sanitizeSeconds(raw, fallback, min = 10, max = 600) {
   const n = Math.round(Number(raw));
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
@@ -125,173 +134,163 @@ function resetNightData(room) {
   room.night = {
     wolfVotes: {},
     wolfTargetId: null,
+    fortuneIds: null,     // array of 3 allowed playerIds if fortune_teller acted
     guardTargetId: null,
     witchSaved: false,
     witchPoisonId: null,
+    silencedId: null,
     submitted: {}
   };
   room.votes = {};
-  room.readyEndSpeech = {};
-  room.readyEndDiscuss = {};
+  room.pkCandidates = null;
+  room.speakerQueue = [];
+  room.speakerIdx = 0;
+  room.currentSpeakerId = null;
 }
 
 function addRoomLog(room, text) {
   room.logs.push({ text, ts: Date.now() });
-  if (room.logs.length > 60) room.logs.shift();
+  if (room.logs.length > 80) room.logs.shift();
 }
 
 function getAliveByRole(room, roleFn) {
   return room.players.filter(p => p.alive && roleFn(p));
 }
 
-function checkAutoWin(room) {
+// Side-kill (屠邊) win check
+function checkSideKillWin(room) {
   const aliveWolves = getAliveByRole(room, p => WOLF_ROLES.has(p.role));
-  const aliveGood = getAliveByRole(room, p => !WOLF_ROLES.has(p.role));
+  const aliveGods = getAliveByRole(room, p => isGodRole(p.role));
+  const aliveVillagers = getAliveByRole(room, p => VILLAGER_ROLES.has(p.role));
+
   if (aliveWolves.length === 0) {
-    clearPhaseTimer(room);
-    room.status = 'ended';
-    room.autoPhase = 'ended';
-    room.phaseLabel = '好人陣營獲勝！全員揭曉';
-    addRoomLog(room, '🎉 所有狼人已被放逐，好人陣營獲勝！');
+    finishGame(room, '🎉 所有狼人陣營角色已出局，好人陣營獲勝！', '好人陣營獲勝！全員揭曉');
     return true;
   }
-  if (aliveWolves.length >= aliveGood.length) {
-    clearPhaseTimer(room);
-    room.status = 'ended';
-    room.autoPhase = 'ended';
-    room.phaseLabel = '狼人陣營獲勝！全員揭曉';
-    addRoomLog(room, '🐺 狼人數量已壓制好人，狼人陣營獲勝！');
+  if (aliveGods.length === 0) {
+    finishGame(room, '🐺 所有神職角色已出局（屠神），狼人陣營獲勝！', '狼人陣營獲勝！全員揭曉');
+    return true;
+  }
+  if (aliveVillagers.length === 0) {
+    finishGame(room, '🐺 所有平民角色已出局（屠民），狼人陣營獲勝！', '狼人陣營獲勝！全員揭曉');
     return true;
   }
   return false;
 }
 
+function finishGame(room, logText, label) {
+  clearPhaseTimer(room);
+  room.status = 'ended';
+  room.autoPhase = 'ended';
+  room.currentSpeakerId = null;
+  room.phaseLabel = label;
+  addRoomLog(room, logText);
+}
+
 function getNightActorsNeeded(room) {
-  const wolfMates = getAliveByRole(room, p => WOLF_ROLES.has(p.role) && p.role !== 'hidden_wolf' && p.role !== 'gargoyle');
-  const wolves = wolfMates.length ? wolfMates : getAliveByRole(room, p => WOLF_ROLES.has(p.role));
+  const ft = getAliveByRole(room, p => p.role === 'fortune_teller');
   const guards = getAliveByRole(room, p => p.role === 'guard');
-  const seers = getAliveByRole(room, p => p.role === 'seer' || p.role === 'psychic');
+  const activeWolfMates = getAliveByRole(room, p => WOLF_ROLES.has(p.role) && p.role !== 'hidden_wolf' && p.role !== 'gargoyle');
+  const wolves = activeWolfMates.length ? activeWolfMates : getAliveByRole(room, p => WOLF_ROLES.has(p.role));
   const witches = getAliveByRole(room, p => p.role === 'witch');
-  return { wolves, guards, seers, witches };
+  const seers = getAliveByRole(room, p => p.role === 'seer' || p.role === 'psychic');
+  const silencers = getAliveByRole(room, p => p.role === 'elder_silence');
+  return { ft, guards, wolves, witches, seers, silencers };
 }
 
-function enterAutoSpeech(room) {
-  clearPhaseTimer(room);
-  room.readyEndSpeech = {};
-  room.autoPhase = 'day_speak';
-  room.phaseLabel = `第 ${room.round} 天・發言階段`;
-  room.phaseEndsAt = Date.now() + room.speechDurationSec * 1000;
-  addRoomLog(room, `🗣️ 進入發言階段（${room.speechDurationSec} 秒），全員按「結束發言」或時間到後將進入自由討論。`);
-  room.phaseTimerId = setTimeout(() => {
-    if (room.status === 'playing' && room.autoPhase === 'day_speak') {
-      addRoomLog(room, '⏰ 發言時間結束，自動進入自由討論！');
-      enterAutoDiscuss(room);
-      broadcastRoom(room);
-    }
-  }, room.speechDurationSec * 1000);
+function getNextNightPhase(room, afterPhase) {
+  const { ft, guards, wolves, witches, seers, silencers } = getNightActorsNeeded(room);
+  const order = [
+    { key: 'night_fortune', ready: ft.length > 0, label: `第 ${room.round} 夜・占卜師行動中` },
+    { key: 'night_guard', ready: guards.length > 0, label: `第 ${room.round} 夜・守衛守護中` },
+    { key: 'night_wolf', ready: wolves.length > 0, label: `第 ${room.round} 夜・狼人襲擊中` },
+    { key: 'night_witch', ready: witches.length > 0, label: `第 ${room.round} 夜・女巫用藥中` },
+    { key: 'night_seer', ready: seers.length > 0, label: `第 ${room.round} 夜・預言家查驗中` },
+    { key: 'night_silence', ready: silencers.length > 0, label: `第 ${room.round} 夜・禁言長老行動中` }
+  ];
+  const startIdx = afterPhase ? order.findIndex(o => o.key === afterPhase) + 1 : 0;
+  for (let i = Math.max(0, startIdx); i < order.length; i++) {
+    if (order[i].ready) return order[i];
+  }
+  return null;
 }
 
-function enterAutoDiscuss(room) {
+function enterAutoNight(room) {
   clearPhaseTimer(room);
-  room.readyEndDiscuss = {};
-  room.autoPhase = 'day_discuss';
-  room.phaseLabel = `第 ${room.round} 天・自由討論`;
-  room.phaseEndsAt = Date.now() + room.discussDurationSec * 1000;
-  addRoomLog(room, `💬 進入自由討論（${room.discussDurationSec} 秒），全員按「結束自由討論」或時間到後將自動開始投票！`);
-  room.phaseTimerId = setTimeout(() => {
-    if (room.status === 'playing' && room.autoPhase === 'day_discuss') {
-      addRoomLog(room, '⏰ 自由討論時間結束，自動開始投票！');
-      enterAutoVote(room);
-      broadcastRoom(room);
-    }
-  }, room.discussDurationSec * 1000);
-}
-
-function enterAutoVote(room) {
-  clearPhaseTimer(room);
-  room.votes = {};
-  room.autoPhase = 'day_vote';
-  room.phaseLabel = `第 ${room.round} 天・放逐投票中`;
-  addRoomLog(room, '🗳️ 放逐投票開始，請所有存活玩家表決。');
+  resetNightData(room);
+  const next = getNextNightPhase(room, null);
+  if (next) {
+    room.autoPhase = next.key;
+    room.phaseLabel = next.label;
+    addRoomLog(room, `🌙 進入第 ${room.round} 夜，天黑請閉眼。`);
+  } else {
+    resolveAutoDawn(room);
+  }
 }
 
 function advanceAutoNightIfReady(room) {
   if (room.withHost || room.status !== 'playing') return;
-  const { wolves, guards, seers, witches } = getNightActorsNeeded(room);
+  const { ft, guards, wolves, witches, seers, silencers } = getNightActorsNeeded(room);
 
-  if (room.autoPhase === 'night_wolf') {
-    const allVoted = wolves.every(w => Boolean(room.night.wolfVotes[w.id]));
-    if (allVoted || wolves.length === 0) {
-      const tally = {};
-      Object.values(room.night.wolfVotes).forEach(tid => {
-        if (tid && tid !== 'skip') tally[tid] = (tally[tid] || 0) + 1;
-      });
-      let best = null, maxC = 0;
-      for (const [tid, c] of Object.entries(tally)) {
-        if (c > maxC) { maxC = c; best = tid; }
+  const isDone = () => {
+    if (room.autoPhase === 'night_fortune') return ft.every(p => room.night.submitted[p.id]);
+    if (room.autoPhase === 'night_guard') return guards.every(p => room.night.submitted[p.id]);
+    if (room.autoPhase === 'night_wolf') {
+      const done = wolves.every(w => Boolean(room.night.wolfVotes[w.id]));
+      if (done) {
+        const tally = {};
+        Object.values(room.night.wolfVotes).forEach(tid => {
+          if (tid && tid !== 'skip') tally[tid] = (tally[tid] || 0) + 1;
+        });
+        let best = null, maxC = 0;
+        for (const [tid, c] of Object.entries(tally)) {
+          if (c > maxC) { maxC = c; best = tid; }
+        }
+        room.night.wolfTargetId = best;
       }
-      room.night.wolfTargetId = best;
-      if (guards.length > 0) {
-        room.autoPhase = 'night_guard';
-        room.phaseLabel = `第 ${room.round} 夜・守衛守護中`;
-      } else if (seers.length > 0) {
-        room.autoPhase = 'night_seer';
-        room.phaseLabel = `第 ${room.round} 夜・預言家查驗中`;
-      } else if (witches.length > 0) {
-        room.autoPhase = 'night_witch';
-        room.phaseLabel = `第 ${room.round} 夜・女巫用藥中`;
-      } else {
-        resolveAutoDawn(room);
-      }
+      return done;
     }
-    return;
-  }
+    if (room.autoPhase === 'night_witch') return witches.every(p => room.night.submitted[p.id]);
+    if (room.autoPhase === 'night_seer') return seers.every(p => room.night.submitted[p.id]);
+    if (room.autoPhase === 'night_silence') return silencers.every(p => room.night.submitted[p.id]);
+    return true;
+  };
 
-  if (room.autoPhase === 'night_guard') {
-    if (guards.every(g => room.night.submitted[g.id]) || guards.length === 0) {
-      if (seers.length > 0) {
-        room.autoPhase = 'night_seer';
-        room.phaseLabel = `第 ${room.round} 夜・預言家查驗中`;
-      } else if (witches.length > 0) {
-        room.autoPhase = 'night_witch';
-        room.phaseLabel = `第 ${room.round} 夜・女巫用藥中`;
-      } else {
-        resolveAutoDawn(room);
-      }
-    }
-    return;
-  }
-
-  if (room.autoPhase === 'night_seer') {
-    if (seers.every(s => room.night.submitted[s.id]) || seers.length === 0) {
-      if (witches.length > 0) {
-        room.autoPhase = 'night_witch';
-        room.phaseLabel = `第 ${room.round} 夜・女巫用藥中`;
-      } else {
-        resolveAutoDawn(room);
-      }
-    }
-    return;
-  }
-
-  if (room.autoPhase === 'night_witch') {
-    if (witches.every(w => room.night.submitted[w.id]) || witches.length === 0) {
-      resolveAutoDawn(room);
-    }
+  if (!isDone()) return;
+  const next = getNextNightPhase(room, room.autoPhase);
+  if (next) {
+    room.autoPhase = next.key;
+    room.phaseLabel = next.label;
+  } else {
+    resolveAutoDawn(room);
   }
 }
 
 function resolveAutoDawn(room) {
+  clearPhaseTimer(room);
   const deaths = [];
-  const target = room.night.wolfTargetId ? room.players.find(p => p.id === room.night.wolfTargetId) : null;
-  if (target && target.alive) {
-    const guarded = room.night.guardTargetId === target.id;
+  const wolfVictim = room.night.wolfTargetId ? room.players.find(p => p.id === room.night.wolfTargetId) : null;
+
+  // 1) Resolve WOLF KILL first (狼刀在先！)
+  if (wolfVictim && wolfVictim.alive) {
+    const guarded = room.night.guardTargetId === wolfVictim.id;
     const saved = room.night.witchSaved;
     if (!guarded && !saved) {
-      target.alive = false;
-      deaths.push(target);
+      wolfVictim.alive = false;
+      deaths.push(wolfVictim);
+      // 狼刀在先: check if wolf already wiped out all gods or all villagers BEFORE witch poison kills the wolf
+      const aliveGodsAfterWolf = getAliveByRole(room, p => isGodRole(p.role));
+      const aliveVillagersAfterWolf = getAliveByRole(room, p => VILLAGER_ROLES.has(p.role));
+      if (aliveGodsAfterWolf.length === 0 || aliveVillagersAfterWolf.length === 0) {
+        const reason = aliveGodsAfterWolf.length === 0 ? '屠神' : '屠民';
+        addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜 ${room.players.indexOf(wolfVictim) + 1}號 ${wolfVictim.name} 出局。`);
+        finishGame(room, `🐺 狼刀在先！狼人已達成${reason}條件，狼人陣營獲勝！`, '狼人陣營獲勝！全員揭曉');
+        return;
+      }
     }
   }
+
+  // 2) Resolve WITCH POISON
   if (room.night.witchPoisonId) {
     const pp = room.players.find(p => p.id === room.night.witchPoisonId);
     if (pp && pp.alive) {
@@ -303,21 +302,120 @@ function resolveAutoDawn(room) {
   if (deaths.length === 0) {
     addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜是【平安夜】，無人死亡。`);
   } else {
-    const labels = deaths.map((p) => `${room.players.indexOf(p) + 1}號 ${p.name}`).join('、');
-    addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜出局玩家為【${labels}】。`);
+    const labels = deaths.map(p => `${room.players.indexOf(p) + 1}號 ${p.name}`).join('、');
+    const lastWordNote = room.round === 1 ? '（第一夜出局者可留遺言）' : '（第二夜起出局無遺言）';
+    addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜出局玩家為【${labels}】${lastWordNote}。`);
   }
 
-  if (checkAutoWin(room)) return;
-  // Auto-start Speech phase (which auto-chains to Free Discussion -> Vote!)
-  enterAutoSpeech(room);
+  if (room.night.silencedId) {
+    const sp = room.players.find(p => p.id === room.night.silencedId);
+    if (sp && sp.alive) {
+      addRoomLog(room, `🤫 禁言長老宣告：${room.players.indexOf(sp) + 1}號 ${sp.name} 本日被禁言。`);
+    }
+  }
+
+  if (checkSideKillWin(room)) return;
+
+  // Start individual sequential speech (NO free discussion phase!)
+  startSequentialSpeech(room);
+}
+
+function startSequentialSpeech(room) {
+  clearPhaseTimer(room);
+  const aliveQueue = room.players.filter(p => p.alive).map(p => p.id);
+  if (!aliveQueue.length) {
+    enterAutoVote(room, null);
+    return;
+  }
+  room.speakerQueue = aliveQueue;
+  room.speakerIdx = 0;
+  advanceToCurrentSpeaker(room);
+}
+
+function advanceToCurrentSpeaker(room) {
+  clearPhaseTimer(room);
+  // Skip dead players if any
+  while (room.speakerIdx < room.speakerQueue.length) {
+    const sp = room.players.find(p => p.id === room.speakerQueue[room.speakerIdx]);
+    if (sp && sp.alive) {
+      const seat = room.players.indexOf(sp) + 1;
+      room.currentSpeakerId = sp.id;
+      room.autoPhase = 'day_speak';
+      room.phaseLabel = `第 ${room.round} 天・${seat}號 ${sp.name} 發言中`;
+      room.phaseEndsAt = Date.now() + room.speechDurationSec * 1000;
+      addRoomLog(room, `🗣️ 輪到 ${seat}號 ${sp.name} 發言（${room.speechDurationSec} 秒，可按「結束發言」提前交棒）。`);
+      room.phaseTimerId = setTimeout(() => {
+        if (room.status === 'playing' && room.autoPhase === 'day_speak' && room.currentSpeakerId === sp.id) {
+          addRoomLog(room, `⏰ ${seat}號 ${sp.name} 發言時間到。`);
+          nextSpeakerOrVote(room);
+          broadcastRoom(room);
+        }
+      }, room.speechDurationSec * 1000);
+      return;
+    }
+    room.speakerIdx += 1;
+  }
+  // All speakers done -> go straight to Vote!
+  enterAutoVote(room, null);
+}
+
+function nextSpeakerOrVote(room) {
+  clearPhaseTimer(room);
+  room.speakerIdx += 1;
+  if (room.speakerIdx < room.speakerQueue.length) {
+    advanceToCurrentSpeaker(room);
+  } else {
+    room.currentSpeakerId = null;
+    addRoomLog(room, '✅ 所有存活玩家已發言結束，直接開始投票！');
+    enterAutoVote(room, null);
+  }
+}
+
+function enterAutoVote(room, pkCandidates) {
+  clearPhaseTimer(room);
+  room.currentSpeakerId = null;
+  room.votes = {};
+  room.pkCandidates = pkCandidates && pkCandidates.length ? pkCandidates : null;
+  room.autoPhase = 'day_vote';
+  room.phaseLabel = room.pkCandidates
+    ? `第 ${room.round} 天・PK 重新投票（${room.voteDurationSec}秒）`
+    : `第 ${room.round} 天・放逐投票（${room.voteDurationSec}秒）`;
+  room.phaseEndsAt = Date.now() + room.voteDurationSec * 1000;
+
+  if (room.pkCandidates) {
+    const names = room.pkCandidates.map(id => {
+      const p = room.players.find(x => x.id === id);
+      return p ? `${room.players.indexOf(p) + 1}號 ${p.name}` : '';
+    }).filter(Boolean).join(' vs ');
+    addRoomLog(room, `⚖️ 平票 PK！由 ${names} 進行重新投票（平票者不可投票），限時 ${room.voteDurationSec} 秒。`);
+  } else {
+    addRoomLog(room, `🗳️ 投票開始（限時 ${room.voteDurationSec} 秒），全員投票完成可提前結束！`);
+  }
+
+  room.phaseTimerId = setTimeout(() => {
+    if (room.status === 'playing' && room.autoPhase === 'day_vote') {
+      addRoomLog(room, '⏰ 投票時間結束，立即結算！');
+      resolveAutoVotes(room);
+      broadcastRoom(room);
+    }
+  }, room.voteDurationSec * 1000);
+}
+
+function getEligibleVoters(room) {
+  return room.players.filter(p => {
+    if (!p.alive) return false;
+    if (room.pkCandidates && room.pkCandidates.includes(p.id)) return false;
+    return true;
+  });
 }
 
 function resolveAutoVotes(room) {
   clearPhaseTimer(room);
-  const alivePlayers = room.players.filter(p => p.alive);
+  const voters = getEligibleVoters(room);
   const tally = {};
   const details = [];
-  for (const p of alivePlayers) {
+
+  for (const p of voters) {
     const seat = room.players.indexOf(p) + 1;
     const tid = room.votes[p.id];
     if (tid && tid !== 'abstain') {
@@ -330,7 +428,7 @@ function resolveAutoVotes(room) {
       details.push(`${seat}號→棄票`);
     }
   }
-  addRoomLog(room, `🗳️ 投票結果：${details.join('、')}`);
+  addRoomLog(room, `🗳️ 投票結果：${details.join('、') || '無人投票'}`);
 
   let maxVotes = 0;
   let leaders = [];
@@ -339,42 +437,41 @@ function resolveAutoVotes(room) {
     else if (c === maxVotes) leaders.push(tid);
   }
 
+  // Tie handling: 1st tie -> PK vote; 2nd tie -> 平安日
+  if (leaders.length > 1 && maxVotes > 0 && !room.pkCandidates) {
+    enterAutoVote(room, leaders);
+    return;
+  }
+
   if (leaders.length !== 1 || maxVotes === 0) {
-    addRoomLog(room, '⚖️ 本輪平票或無人得票，平安日無人出局。');
+    addRoomLog(room, '⚖️ 平票或無人得票，本日無人被放逐，進入夜晚。');
   } else {
     const exiled = room.players.find(p => p.id === leaders[0]);
     if (exiled) {
       exiled.alive = false;
-      addRoomLog(room, `⚖️ 【${room.players.indexOf(exiled) + 1}號 ${exiled.name}】以 ${maxVotes} 票被放逐出局！`);
+      addRoomLog(room, `⚖️ 【${room.players.indexOf(exiled) + 1}號 ${exiled.name}】以 ${maxVotes} 票被放逐出局（可留最後遺言）！`);
     }
   }
 
-  if (checkAutoWin(room)) return;
+  if (checkSideKillWin(room)) return;
   room.round += 1;
-  resetNightData(room);
-  room.autoPhase = 'night_wolf';
-  room.phaseLabel = `第 ${room.round} 夜・狼人行動中`;
-  addRoomLog(room, `🌙 進入第 ${room.round} 夜，天黑請閉眼。`);
+  enterAutoNight(room);
 }
 
 function buildActionPromptForPlayer(room, p) {
   if (room.withHost || room.status !== 'playing' || !p.alive) return null;
 
-  if (room.autoPhase === 'night_wolf' && WOLF_ROLES.has(p.role) && p.role !== 'hidden_wolf' && p.role !== 'gargoyle') {
-    if (room.night.wolfVotes[p.id]) return { kind: 'waiting', text: '已送出襲擊目標，等待其他同伴...' };
-    const allies = room.players
-      .map((x, i) => ({ x, seat: i + 1 }))
-      .filter(({ x }) => x.id !== p.id && WOLF_ROLES.has(x.role) && x.role !== 'hidden_wolf' && x.role !== 'gargoyle')
-      .map(({ x, seat }) => `${seat}號 ${x.name}`);
+  if (room.autoPhase === 'night_fortune' && p.role === 'fortune_teller') {
+    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '占卜師行動完成，等待下一階段...' };
     return {
-      kind: 'night_wolf',
-      title: '狼人襲擊',
-      desc: allies.length ? `你的狼同伴：${allies.join('、')}。請選擇今晚要襲擊的對象：` : '請選擇今晚要襲擊的對象：',
+      kind: 'night_fortune',
+      title: '占卜師指定',
+      desc: '指定一名玩家，將綁定其左右相鄰共三人（狼人今晚只能殺此三人）：',
       targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((_, idx) => room.players[idx].alive)
     };
   }
   if (room.autoPhase === 'night_guard' && p.role === 'guard') {
-    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已守護完畢，等待天亮...' };
+    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已守護完畢，等待下一階段...' };
     return {
       kind: 'night_guard',
       title: '守衛守護',
@@ -382,17 +479,25 @@ function buildActionPromptForPlayer(room, p) {
       targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((_, idx) => room.players[idx].alive)
     };
   }
-  if (room.autoPhase === 'night_seer' && (p.role === 'seer' || p.role === 'psychic')) {
-    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已查驗完畢，等待其他角色...' };
+  if (room.autoPhase === 'night_wolf' && WOLF_ROLES.has(p.role) && p.role !== 'hidden_wolf' && p.role !== 'gargoyle') {
+    if (room.night.wolfVotes[p.id]) return { kind: 'waiting', text: '已送出襲擊目標，等待其他同伴...' };
+    const allies = room.players
+      .map((x, i) => ({ x, seat: i + 1 }))
+      .filter(({ x }) => x.id !== p.id && WOLF_ROLES.has(x.role) && x.role !== 'hidden_wolf' && x.role !== 'gargoyle')
+      .map(({ x, seat }) => `${seat}號 ${x.name}`);
+    const allowed = room.night.fortuneIds;
+    const targets = room.players
+      .map((x, i) => ({ id: x.id, seat: i + 1, name: x.name }))
+      .filter((t, idx) => room.players[idx].alive && (!allowed || allowed.includes(t.id)));
     return {
-      kind: 'night_seer',
-      title: p.role === 'psychic' ? '通靈師查驗' : '預言家查驗',
-      desc: '請選擇一名玩家查驗身分：',
-      targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((t, idx) => room.players[idx].alive && t.id !== p.id)
+      kind: 'night_wolf',
+      title: '狼人襲擊',
+      desc: (allowed ? '【占卜師影響】今晚只能選擇綁定的三人之一！' : '') + (allies.length ? ` 你的同伴：${allies.join('、')}` : ''),
+      targets
     };
   }
   if (room.autoPhase === 'night_witch' && p.role === 'witch') {
-    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '女巫行動完成，即將天亮...' };
+    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '女巫行動完成，等待下一階段...' };
     const victim = room.night.wolfTargetId ? room.players.find(x => x.id === room.night.wolfTargetId) : null;
     const victimInfo = victim && victim.id !== p.id ? { id: victim.id, seat: room.players.indexOf(victim) + 1, name: victim.name } : null;
     return {
@@ -405,37 +510,54 @@ function buildActionPromptForPlayer(room, p) {
       targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((t, idx) => room.players[idx].alive && t.id !== p.id)
     };
   }
-  if (room.autoPhase === 'day_speak') {
-    const aliveCount = room.players.filter(x => x.alive).length;
-    const readyCount = Object.keys(room.readyEndSpeech).length;
-    if (room.readyEndSpeech[p.id]) {
-      return { kind: 'waiting', text: `你已結束發言（${readyCount}/${aliveCount} 人已完成），等待其他人或倒數結束進入自由討論...` };
-    }
+  if (room.autoPhase === 'night_seer' && (p.role === 'seer' || p.role === 'psychic')) {
+    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已查驗完畢，等待下一階段...' };
     return {
-      kind: 'day_speak',
-      title: '發言時間',
-      desc: `發完言後請按「結束發言」，所有存活玩家完成或倒數結束即自動進入自由討論（${readyCount}/${aliveCount} 人已結束）。`
+      kind: 'night_seer',
+      title: p.role === 'psychic' ? '通靈師查驗' : '預言家查驗',
+      desc: '請選擇一名玩家查驗身分（查驗隱狼顯示為好人）：',
+      targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((t, idx) => room.players[idx].alive && t.id !== p.id)
     };
   }
-  if (room.autoPhase === 'day_discuss') {
-    const aliveCount = room.players.filter(x => x.alive).length;
-    const readyCount = Object.keys(room.readyEndDiscuss).length;
-    if (room.readyEndDiscuss[p.id]) {
-      return { kind: 'waiting', text: `你已準備投票（${readyCount}/${aliveCount} 人已結束討論），等待其他人或倒數結束自動開始投票...` };
-    }
+  if (room.autoPhase === 'night_silence' && p.role === 'elder_silence') {
+    if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已禁言完畢，即將天亮...' };
     return {
-      kind: 'day_discuss',
-      title: '自由討論時間',
-      desc: `討論完畢請按「結束自由討論」，所有人按下或時間結束就會直接自動進入投票（${readyCount}/${aliveCount} 人已結束）。`
+      kind: 'night_silence',
+      title: '禁言長老',
+      desc: '請選擇一名玩家明日禁止發言：',
+      targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((_, idx) => room.players[idx].alive)
+    };
+  }
+  if (room.autoPhase === 'day_speak') {
+    if (room.currentSpeakerId === p.id) {
+      return {
+        kind: 'day_speak_self',
+        title: '輪到你發言（個人 60 秒）',
+        desc: '發完言後請按下方按鈕提前結束，系統將立即輪到下一位玩家（全員結束後直接投票）。'
+      };
+    }
+    const cur = room.players.find(x => x.id === room.currentSpeakerId);
+    const curSeat = cur ? room.players.indexOf(cur) + 1 : '-';
+    return {
+      kind: 'waiting',
+      text: `目前輪到 ${curSeat}號 ${cur ? cur.name : ''} 發言中（${room.speakerIdx + 1}/${room.speakerQueue.length}），請安靜聆聽。`
     };
   }
   if (room.autoPhase === 'day_vote') {
-    if (room.votes[p.id]) return { kind: 'waiting', text: '已投票，等待其他存活玩家完成表決...' };
+    if (room.pkCandidates && room.pkCandidates.includes(p.id)) {
+      return { kind: 'waiting', text: '你是本輪 PK 平票玩家，本輪不可參與投票，請等待其他玩家表決。' };
+    }
+    if (room.votes[p.id]) {
+      return { kind: 'waiting', text: '已投票，等待其他人完成表決（全員投完立即結算）。' };
+    }
+    const candidates = room.players
+      .map((x, i) => ({ id: x.id, seat: i + 1, name: x.name }))
+      .filter((t, idx) => room.players[idx].alive && t.id !== p.id && (!room.pkCandidates || room.pkCandidates.includes(t.id)));
     return {
       kind: 'day_vote',
-      title: '放逐投票',
-      desc: '請選擇你要放逐的玩家，或選擇棄票：',
-      targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((t, idx) => room.players[idx].alive && t.id !== p.id)
+      title: room.pkCandidates ? 'PK 重新投票' : '放逐投票（限時 120 秒）',
+      desc: '請選擇要投票放逐的玩家，或選擇棄票：',
+      targets: candidates
     };
   }
   return null;
@@ -444,7 +566,7 @@ function buildActionPromptForPlayer(room, p) {
 function buildPublicRoomState(room, viewer) {
   const isHostViewer = viewer && viewer.isHost;
   const revealAll = (isHostViewer && room.withHost && room.showAllToHost) || room.status === 'ended';
-  const aliveCount = room.players.filter(p => p.alive).length;
+  const eligible = room.autoPhase === 'day_vote' ? getEligibleVoters(room).length : 0;
   return {
     code: room.code,
     withHost: room.withHost,
@@ -453,8 +575,9 @@ function buildPublicRoomState(room, viewer) {
     round: room.round,
     phaseLabel: room.phaseLabel,
     phaseEndsAt: room.phaseEndsAt,
+    currentSpeakerId: room.currentSpeakerId,
     speechDurationSec: room.speechDurationSec,
-    discussDurationSec: room.discussDurationSec,
+    voteDurationSec: room.voteDurationSec,
     targetCount: room.targetCount,
     counts: room.counts,
     showAllToHost: room.showAllToHost,
@@ -462,18 +585,17 @@ function buildPublicRoomState(room, viewer) {
     poisonUsed: room.poisonUsed,
     logs: room.logs,
     readyProgress: room.autoPhase === 'day_speak'
-      ? { done: Object.keys(room.readyEndSpeech).length, total: aliveCount }
-      : (room.autoPhase === 'day_discuss'
-        ? { done: Object.keys(room.readyEndDiscuss).length, total: aliveCount }
-        : (room.autoPhase === 'day_vote'
-          ? { done: Object.keys(room.votes).length, total: aliveCount }
-          : null)),
+      ? { done: Math.min(room.speakerIdx + 1, room.speakerQueue.length), total: room.speakerQueue.length }
+      : (room.autoPhase === 'day_vote'
+        ? { done: Object.keys(room.votes).length, total: eligible }
+        : null),
     players: room.players.map((p, idx) => ({
       id: p.id,
       seat: idx + 1,
       name: p.name,
       alive: p.alive,
       isOwner: Boolean(p.isOwner),
+      isSpeaking: room.autoPhase === 'day_speak' && room.currentSpeakerId === p.id,
       connected: Boolean(p.ws && p.ws.readyState === WebSocket.OPEN),
       role: revealAll ? p.role : null
     })),
@@ -540,8 +662,11 @@ wss.on('connection', (ws) => {
           phaseLabel: '等待玩家加入',
           phaseEndsAt: null,
           phaseTimerId: null,
-          speechDurationSec: sanitizeSeconds(msg.speechDurationSec, 60, 15, 600),
-          discussDurationSec: sanitizeSeconds(msg.discussDurationSec, 120, 15, 600),
+          currentSpeakerId: null,
+          speakerQueue: [],
+          speakerIdx: 0,
+          speechDurationSec: sanitizeSeconds(msg.speechDurationSec, 60, 15, 300),
+          voteDurationSec: sanitizeSeconds(msg.voteDurationSec, 120, 30, 300),
           targetCount,
           counts: msg.counts ? sanitizeCounts(msg.counts) : defaultCounts(targetCount),
           showAllToHost: false,
@@ -550,8 +675,7 @@ wss.on('connection', (ws) => {
           logs: [],
           night: {},
           votes: {},
-          readyEndSpeech: {},
-          readyEndDiscuss: {},
+          pkCandidates: null,
           host: { token: withHost ? token : null, name: ownerName, ws: withHost ? ws : null },
           players: [],
           createdAt: Date.now(),
@@ -561,14 +685,8 @@ wss.on('connection', (ws) => {
 
         if (!withHost) {
           const ownerPlayer = {
-            id: crypto.randomUUID(),
-            token,
-            name: ownerName,
-            alive: true,
-            role: null,
-            isOwner: true,
-            seerResults: [],
-            ws
+            id: crypto.randomUUID(), token, name: ownerName, alive: true, role: null,
+            isOwner: true, seerResults: [], ws
           };
           room.players.push(ownerPlayer);
           boundPlayerId = ownerPlayer.id;
@@ -579,7 +697,6 @@ wss.on('connection', (ws) => {
           boundIsHost = true;
           safeSend(ws, { type: 'session', role: 'host', isOwner: true, code, token });
         }
-
         rooms.set(code, room);
         boundRoom = room;
         broadcastRoom(room);
@@ -594,45 +711,30 @@ wss.on('connection', (ws) => {
         if (msg.token) {
           if (room.withHost && room.host.token === msg.token) {
             room.host.ws = ws;
-            boundRoom = room;
-            boundIsHost = true;
-            boundPlayerId = null;
+            boundRoom = room; boundIsHost = true; boundPlayerId = null;
             safeSend(ws, { type: 'session', role: 'host', isOwner: true, code, token: msg.token });
             return broadcastRoom(room);
           }
           const existing = room.players.find(p => p.token === msg.token);
           if (existing) {
             existing.ws = ws;
-            boundRoom = room;
-            boundIsHost = false;
-            boundPlayerId = existing.id;
+            boundRoom = room; boundIsHost = false; boundPlayerId = existing.id;
             safeSend(ws, { type: 'session', role: 'player', isOwner: Boolean(existing.isOwner), code, token: msg.token });
             return broadcastRoom(room);
           }
         }
 
-        if (room.status !== 'lobby') {
-          return safeSend(ws, { type: 'error', message: '此房間已經開始遊戲，無法新加入。' });
-        }
-        if (room.players.length >= 24) {
-          return safeSend(ws, { type: 'error', message: '房間已達 24 人上限。' });
-        }
+        if (room.status !== 'lobby') return safeSend(ws, { type: 'error', message: '此房間已經開始遊戲，無法新加入。' });
+        if (room.players.length >= 24) return safeSend(ws, { type: 'error', message: '房間已達 24 人上限。' });
 
         const playerToken = generateToken();
         const player = {
-          id: crypto.randomUUID(),
-          token: playerToken,
+          id: crypto.randomUUID(), token: playerToken,
           name: sanitizeName(msg.name, `玩家 ${room.players.length + 1}`),
-          alive: true,
-          role: null,
-          isOwner: false,
-          seerResults: [],
-          ws
+          alive: true, role: null, isOwner: false, seerResults: [], ws
         };
         room.players.push(player);
-        boundRoom = room;
-        boundIsHost = false;
-        boundPlayerId = player.id;
+        boundRoom = room; boundIsHost = false; boundPlayerId = player.id;
         safeSend(ws, { type: 'session', role: 'player', isOwner: false, code, token: playerToken });
         broadcastRoom(room);
         break;
@@ -642,18 +744,10 @@ wss.on('connection', (ws) => {
         if (!boundRoom || boundRoom.status !== 'lobby') return;
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
         if (!boundIsHost && !(me && me.isOwner)) return;
-        if (msg.targetCount !== undefined) {
-          boundRoom.targetCount = Math.max(4, Math.min(24, Math.floor(Number(msg.targetCount) || 6)));
-        }
-        if (msg.speechDurationSec !== undefined) {
-          boundRoom.speechDurationSec = sanitizeSeconds(msg.speechDurationSec, 60, 15, 600);
-        }
-        if (msg.discussDurationSec !== undefined) {
-          boundRoom.discussDurationSec = sanitizeSeconds(msg.discussDurationSec, 120, 15, 600);
-        }
-        if (msg.counts) {
-          boundRoom.counts = sanitizeCounts(msg.counts);
-        }
+        if (msg.targetCount !== undefined) boundRoom.targetCount = Math.max(4, Math.min(24, Math.floor(Number(msg.targetCount) || 6)));
+        if (msg.speechDurationSec !== undefined) boundRoom.speechDurationSec = sanitizeSeconds(msg.speechDurationSec, 60, 15, 300);
+        if (msg.voteDurationSec !== undefined) boundRoom.voteDurationSec = sanitizeSeconds(msg.voteDurationSec, 120, 30, 300);
+        if (msg.counts) boundRoom.counts = sanitizeCounts(msg.counts);
         broadcastRoom(boundRoom);
         break;
       }
@@ -672,25 +766,15 @@ wss.on('connection', (ws) => {
             if (WOLF_ROLES.has(role)) wolfTotal += 1;
           }
         }
-        if (boundRoom.players.length < 4) {
-          return safeSend(ws, { type: 'error', message: `目前僅有 ${boundRoom.players.length} 位玩家加入，至少需要 4 人。` });
-        }
+        if (boundRoom.players.length < 4) return safeSend(ws, { type: 'error', message: `目前僅有 ${boundRoom.players.length} 位玩家加入，至少需要 4 人。` });
         if (deck.length !== boundRoom.players.length) {
-          return safeSend(ws, {
-            type: 'error',
-            message: `已選角色卡 (${deck.length} 張) 與實際人數 (${boundRoom.players.length} 人) 不符，請先調整角色數量。`
-          });
+          return safeSend(ws, { type: 'error', message: `已選角色卡 (${deck.length} 張) 與實際人數 (${boundRoom.players.length} 人) 不符，請先調整角色數量。` });
         }
-        if (wolfTotal < 1) {
-          return safeSend(ws, { type: 'error', message: '至少需要 1 名狼人陣營角色。' });
-        }
+        if (wolfTotal < 1) return safeSend(ws, { type: 'error', message: '至少需要 1 名狼人陣營角色。' });
+
         clearPhaseTimer(boundRoom);
         const shuffled = shuffle(deck);
-        boundRoom.players.forEach((p, idx) => {
-          p.role = shuffled[idx];
-          p.alive = true;
-          p.seerResults = [];
-        });
+        boundRoom.players.forEach((p, idx) => { p.role = shuffled[idx]; p.alive = true; p.seerResults = []; });
         boundRoom.status = 'playing';
         boundRoom.round = 1;
         boundRoom.showAllToHost = false;
@@ -702,9 +786,7 @@ wss.on('connection', (ws) => {
         if (boundRoom.withHost) {
           boundRoom.phaseLabel = '已發牌・第 1 夜';
         } else {
-          boundRoom.autoPhase = 'night_wolf';
-          boundRoom.phaseLabel = '第 1 夜・狼人行動中';
-          addRoomLog(boundRoom, '🌙 遊戲開始！進入第 1 夜，天黑請閉眼。');
+          enterAutoNight(boundRoom);
         }
         broadcastRoom(boundRoom);
         break;
@@ -715,13 +797,37 @@ wss.on('connection', (ws) => {
         const p = boundRoom.players.find(x => x.id === boundPlayerId);
         if (!p || !p.alive) return;
 
-        if (boundRoom.autoPhase === 'night_wolf' && WOLF_ROLES.has(p.role)) {
-          boundRoom.night.wolfVotes[p.id] = msg.targetId || 'skip';
+        if (boundRoom.autoPhase === 'night_fortune' && p.role === 'fortune_teller') {
+          const aliveIds = boundRoom.players.filter(x => x.alive).map(x => x.id);
+          const idx = aliveIds.indexOf(msg.targetId);
+          if (idx >= 0) {
+            const left = aliveIds[(idx - 1 + aliveIds.length) % aliveIds.length];
+            const right = aliveIds[(idx + 1) % aliveIds.length];
+            boundRoom.night.fortuneIds = Array.from(new Set([left, aliveIds[idx], right]));
+          }
+          boundRoom.night.submitted[p.id] = true;
           advanceAutoNightIfReady(boundRoom);
           return broadcastRoom(boundRoom);
         }
         if (boundRoom.autoPhase === 'night_guard' && p.role === 'guard') {
           boundRoom.night.guardTargetId = msg.targetId || null;
+          boundRoom.night.submitted[p.id] = true;
+          advanceAutoNightIfReady(boundRoom);
+          return broadcastRoom(boundRoom);
+        }
+        if (boundRoom.autoPhase === 'night_wolf' && WOLF_ROLES.has(p.role)) {
+          boundRoom.night.wolfVotes[p.id] = msg.targetId || 'skip';
+          advanceAutoNightIfReady(boundRoom);
+          return broadcastRoom(boundRoom);
+        }
+        if (boundRoom.autoPhase === 'night_witch' && p.role === 'witch') {
+          if (msg.action === 'save' && !boundRoom.antidoteUsed) {
+            boundRoom.antidoteUsed = true;
+            boundRoom.night.witchSaved = true;
+          } else if (msg.action === 'poison' && !boundRoom.poisonUsed && msg.targetId) {
+            boundRoom.poisonUsed = true;
+            boundRoom.night.witchPoisonId = msg.targetId;
+          }
           boundRoom.night.submitted[p.id] = true;
           advanceAutoNightIfReady(boundRoom);
           return broadcastRoom(boundRoom);
@@ -740,40 +846,23 @@ wss.on('connection', (ws) => {
           advanceAutoNightIfReady(boundRoom);
           return broadcastRoom(boundRoom);
         }
-        if (boundRoom.autoPhase === 'night_witch' && p.role === 'witch') {
-          if (msg.action === 'save' && !boundRoom.antidoteUsed) {
-            boundRoom.antidoteUsed = true;
-            boundRoom.night.witchSaved = true;
-          } else if (msg.action === 'poison' && !boundRoom.poisonUsed && msg.targetId) {
-            boundRoom.poisonUsed = true;
-            boundRoom.night.witchPoisonId = msg.targetId;
-          }
+        if (boundRoom.autoPhase === 'night_silence' && p.role === 'elder_silence') {
+          boundRoom.night.silencedId = msg.targetId || null;
           boundRoom.night.submitted[p.id] = true;
           advanceAutoNightIfReady(boundRoom);
           return broadcastRoom(boundRoom);
         }
-        if (boundRoom.autoPhase === 'day_speak' && msg.action === 'end_speech') {
-          boundRoom.readyEndSpeech[p.id] = true;
-          const alive = boundRoom.players.filter(x => x.alive);
-          if (alive.every(x => boundRoom.readyEndSpeech[x.id])) {
-            addRoomLog(boundRoom, '✅ 全員已結束發言，自動進入自由討論！');
-            enterAutoDiscuss(boundRoom);
-          }
-          return broadcastRoom(boundRoom);
-        }
-        if (boundRoom.autoPhase === 'day_discuss' && msg.action === 'end_discuss') {
-          boundRoom.readyEndDiscuss[p.id] = true;
-          const alive = boundRoom.players.filter(x => x.alive);
-          if (alive.every(x => boundRoom.readyEndDiscuss[x.id])) {
-            addRoomLog(boundRoom, '✅ 全員已結束自由討論，自動開始投票！');
-            enterAutoVote(boundRoom);
-          }
+        if (boundRoom.autoPhase === 'day_speak' && msg.action === 'end_speech' && boundRoom.currentSpeakerId === p.id) {
+          addRoomLog(boundRoom, `✅ ${boundRoom.players.indexOf(p) + 1}號 ${p.name} 結束發言。`);
+          nextSpeakerOrVote(boundRoom);
           return broadcastRoom(boundRoom);
         }
         if (boundRoom.autoPhase === 'day_vote') {
+          if (boundRoom.pkCandidates && boundRoom.pkCandidates.includes(p.id)) return;
           boundRoom.votes[p.id] = msg.targetId || 'abstain';
-          const aliveCount = boundRoom.players.filter(x => x.alive).length;
-          if (Object.keys(boundRoom.votes).length >= aliveCount) {
+          const eligibleCount = getEligibleVoters(boundRoom).length;
+          if (Object.keys(boundRoom.votes).length >= eligibleCount) {
+            addRoomLog(boundRoom, '✅ 所有玩家投票完成，提前結束並結算！');
             resolveAutoVotes(boundRoom);
           }
           return broadcastRoom(boundRoom);
@@ -786,17 +875,17 @@ wss.on('connection', (ws) => {
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
         if (!me || !me.isOwner) return;
         if (boundRoom.autoPhase === 'day_speak') {
-          enterAutoDiscuss(boundRoom);
-        } else if (boundRoom.autoPhase === 'day_discuss') {
-          enterAutoVote(boundRoom);
+          nextSpeakerOrVote(boundRoom);
         } else if (boundRoom.autoPhase === 'day_vote') {
           resolveAutoVotes(boundRoom);
         } else {
-          const { wolves, guards, seers, witches } = getNightActorsNeeded(boundRoom);
-          if (boundRoom.autoPhase === 'night_wolf') wolves.forEach(w => { if (!boundRoom.night.wolfVotes[w.id]) boundRoom.night.wolfVotes[w.id] = 'skip'; });
-          if (boundRoom.autoPhase === 'night_guard') guards.forEach(g => boundRoom.night.submitted[g.id] = true);
-          if (boundRoom.autoPhase === 'night_seer') seers.forEach(s => boundRoom.night.submitted[s.id] = true);
-          if (boundRoom.autoPhase === 'night_witch') witches.forEach(w => boundRoom.night.submitted[w.id] = true);
+          const { ft, guards, wolves, witches, seers, silencers } = getNightActorsNeeded(boundRoom);
+          if (boundRoom.autoPhase === 'night_fortune') ft.forEach(x => boundRoom.night.submitted[x.id] = true);
+          if (boundRoom.autoPhase === 'night_guard') guards.forEach(x => boundRoom.night.submitted[x.id] = true);
+          if (boundRoom.autoPhase === 'night_wolf') wolves.forEach(x => { if (!boundRoom.night.wolfVotes[x.id]) boundRoom.night.wolfVotes[x.id] = 'skip'; });
+          if (boundRoom.autoPhase === 'night_witch') witches.forEach(x => boundRoom.night.submitted[x.id] = true);
+          if (boundRoom.autoPhase === 'night_seer') seers.forEach(x => boundRoom.night.submitted[x.id] = true);
+          if (boundRoom.autoPhase === 'night_silence') silencers.forEach(x => boundRoom.night.submitted[x.id] = true);
           advanceAutoNightIfReady(boundRoom);
         }
         broadcastRoom(boundRoom);
@@ -806,10 +895,7 @@ wss.on('connection', (ws) => {
       case 'toggle_alive': {
         if (!boundRoom || !boundIsHost) return;
         const target = boundRoom.players.find(p => p.id === msg.playerId);
-        if (target) {
-          target.alive = !target.alive;
-          broadcastRoom(boundRoom);
-        }
+        if (target) { target.alive = !target.alive; broadcastRoom(boundRoom); }
         break;
       }
 
@@ -852,10 +938,7 @@ wss.on('connection', (ws) => {
         if (!boundRoom) return;
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
         if (!boundIsHost && !(me && me.isOwner)) return;
-        clearPhaseTimer(boundRoom);
-        boundRoom.status = 'ended';
-        boundRoom.autoPhase = 'ended';
-        boundRoom.phaseLabel = '本局結束・全員揭曉';
+        finishGame(boundRoom, '主持人／房主已結束本局並揭曉全員身分。', '本局結束・全員揭曉');
         broadcastRoom(boundRoom);
         break;
       }
@@ -874,11 +957,7 @@ wss.on('connection', (ws) => {
         boundRoom.poisonUsed = false;
         boundRoom.logs = [];
         resetNightData(boundRoom);
-        boundRoom.players.forEach(p => {
-          p.role = null;
-          p.alive = true;
-          p.seerResults = [];
-        });
+        boundRoom.players.forEach(p => { p.role = null; p.alive = true; p.seerResults = []; });
         broadcastRoom(boundRoom);
         break;
       }
@@ -887,9 +966,8 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     if (!boundRoom) return;
-    if (boundIsHost && boundRoom.host.ws === ws) {
-      boundRoom.host.ws = null;
-    } else if (boundPlayerId) {
+    if (boundIsHost && boundRoom.host.ws === ws) boundRoom.host.ws = null;
+    else if (boundPlayerId) {
       const p = boundRoom.players.find(item => item.id === boundPlayerId);
       if (p && p.ws === ws) p.ws = null;
     }
@@ -900,17 +978,13 @@ wss.on('connection', (ws) => {
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
-    if (now - room.updatedAt > ROOM_TTL_MS) {
-      clearPhaseTimer(room);
-      rooms.delete(code);
-    }
+    if (now - room.updatedAt > ROOM_TTL_MS) { clearPhaseTimer(room); rooms.delete(code); }
   }
 }, 1000 * 60 * 15);
 
 function getLanAddresses() {
   const out = [];
-  const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
+  for (const list of Object.values(os.networkInterfaces())) {
     for (const net of list || []) {
       if (net.family === 'IPv4' && !net.internal) out.push(net.address);
     }
