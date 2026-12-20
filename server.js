@@ -20,6 +20,9 @@ const TIMING = {
   voteSec: 120,
   transitionSec: 6,
   nightActionSec: 60,
+  nightOpenCloseSec: 6,
+  nightStepGapSec: 4,
+  dawnGapSec: 4,
   botDelayMs: 1800,
   rateLimitMax: 20,
   rateLimitWindowMs: 2000
@@ -430,7 +433,7 @@ function notifyGravekeepers(room) {
 }
 
 function startNightActionTimer(room) {
-  if (!room.autoPhase || !String(room.autoPhase).startsWith('night_') || room.autoPhase === 'night_wolf') return;
+  if (!room.autoPhase || !String(room.autoPhase).startsWith('night_') || room.autoPhase === 'night_wolf' || room.autoPhase === 'night_gap') return;
   const sec = TIMING.nightActionSec || 60;
   room.phaseEndsAt = Date.now() + sec * 1000;
   const phaseSnapshot = room.autoPhase;
@@ -483,20 +486,43 @@ function startRoleReveal(room) {
   }
 }
 
+function enterNightGap(room, delaySec, onDone) {
+  clearPhaseTimer(room);
+  const sec = Math.max(2, Number(delaySec) || TIMING.nightStepGapSec);
+  room.autoPhase = 'night_gap';
+  room.phaseLabel = `第 ${room.round} 夜・天黑請閉眼`;
+  room.transitionText = '';
+  room.phaseEndsAt = Date.now() + sec * 1000;
+  room._pendingTransitionFn = () => {
+    room._pendingTransitionFn = null;
+    if (room.status === 'playing' && !room.withHost) onDone();
+  };
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    const fn = room._pendingTransitionFn;
+    if (fn) {
+      fn();
+      broadcastRoom(room);
+    }
+  }, sec * 1000);
+}
+
 function enterAutoNight(room) {
   clearPhaseTimer(room);
   resetNightData(room);
   notifyGravekeepers(room);
   const next = getNextNightPhase(room, null);
   if (next) {
-    room.autoPhase = next.key;
-    room.phaseLabel = next.label;
     addRoomLog(room, `🌙 進入第 ${room.round} 夜，天黑請閉眼。`);
-    if (next.key === 'night_wolf') startWolfPhaseTimer(room);
-    else startNightActionTimer(room);
-    scheduleBotActions(room);
+    enterNightGap(room, TIMING.nightOpenCloseSec, () => {
+      room.autoPhase = next.key;
+      room.phaseLabel = next.label;
+      if (next.key === 'night_wolf') startWolfPhaseTimer(room);
+      else startNightActionTimer(room);
+      scheduleBotActions(room);
+    });
   } else {
-    resolveAutoDawn(room);
+    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room));
   }
 }
 
@@ -562,14 +588,15 @@ function advanceAutoNightIfReady(room, forceWolfTimeout = false) {
 
   const next = getNextNightPhase(room, room.autoPhase);
   if (next) {
-    clearPhaseTimer(room);
-    room.autoPhase = next.key;
-    room.phaseLabel = next.label;
-    if (next.key === 'night_wolf') startWolfPhaseTimer(room);
-    else startNightActionTimer(room);
-    scheduleBotActions(room);
+    enterNightGap(room, TIMING.nightStepGapSec, () => {
+      room.autoPhase = next.key;
+      room.phaseLabel = next.label;
+      if (next.key === 'night_wolf') startWolfPhaseTimer(room);
+      else startNightActionTimer(room);
+      scheduleBotActions(room);
+    });
   } else {
-    resolveAutoDawn(room);
+    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room));
   }
 }
 
@@ -643,7 +670,7 @@ function nextLastWordsOrContinue(room) {
       enterTransitionPause(room, '遺言結束・即將開始發言', '遺言結束，請稍候，即將開始白天依序發言...', 5, () => startDaySpeechOrSheriff(room));
     } else {
       addRoomLog(room, '✅ 遺言結束，即將進入夜晚。');
-      enterTransitionPause(room, '遺言結束・即將入夜', '遺言結束，即將再次回到天黑...', 2, () => { room.round += 1; enterAutoNight(room); });
+      enterTransitionPause(room, '遺言結束・即將入夜', '遺言結束，即將再次回到天黑...', 4, () => { room.round += 1; enterAutoNight(room); });
     }
   }
 }
@@ -1543,6 +1570,9 @@ function scheduleBotActions(room) {
 function buildActionPromptForPlayer(room, p) {
   if (room.withHost || room.status !== 'playing') return null;
 
+  if (room.autoPhase === 'night_gap') {
+    return { kind: 'waiting', text: '🌙 天黑請閉眼，請保持安靜...' };
+  }
   if (room.autoPhase === 'transition_pause') {
     return {
       kind: 'waiting',
@@ -2364,7 +2394,7 @@ wss.on('connection', (ws) => {
           if (!boundRoom.roleReadyIds.includes(p.id)) boundRoom.roleReadyIds.push(p.id);
           if (boundRoom.roleReadyIds.length >= boundRoom.players.length) {
             boundRoom.roleReadyIds = [];
-            enterTransitionPause(boundRoom, '全員已確認・準備入夜', '所有人都已看完身分，即將慢慢天黑...', 2,
+            enterTransitionPause(boundRoom, '全員已確認・準備入夜', '所有人都已看完身分，即將慢慢天黑...', 3,
               () => enterAutoNight(boundRoom));
           }
           return broadcastRoom(boundRoom);
@@ -2612,7 +2642,7 @@ wss.on('connection', (ws) => {
         if (!boundRoom || boundRoom.withHost || boundRoom.status !== 'playing') return;
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
         if (!me || !me.isOwner) return;
-        if (boundRoom.autoPhase === 'transition_pause' && typeof boundRoom._pendingTransitionFn === 'function') {
+        if ((boundRoom.autoPhase === 'transition_pause' || boundRoom.autoPhase === 'night_gap') && typeof boundRoom._pendingTransitionFn === 'function') {
           const fn = boundRoom._pendingTransitionFn;
           clearPhaseTimer(boundRoom);
           fn();
