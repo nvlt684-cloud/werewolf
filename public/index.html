@@ -356,6 +356,13 @@
         </div>
       </div>
 
+      <!-- Prominent Vote / Dawn Announcement Banner -->
+      <div id="plBigAnnounce" class="hidden rounded-3xl p-6 text-center space-y-2 border-2 shadow-2xl">
+        <div id="plBigAnnounceIcon" class="text-5xl leading-none"></div>
+        <div id="plBigAnnounceTitle" class="font-serif-tc text-2xl sm:text-3xl font-black tracking-wide leading-snug"></div>
+        <div id="plBigAnnounceDetail" class="text-xs sm:text-sm opacity-90 leading-relaxed"></div>
+      </div>
+
       <!-- No-Host Dynamic Action Prompt (Night actions / Vote) -->
       <div id="plActionBox" class="hidden glass rounded-2xl p-5 space-y-3 border border-amber-400/45">
         <h3 id="plActionTitle" class="font-serif-tc text-base font-bold text-amber-100"></h3>
@@ -870,6 +877,27 @@
         document.getElementById('btnOwnerResetLobby').classList.toggle('hidden', r.status === 'lobby');
       }
 
+      // Prominent Vote / Dawn Announcement Banner
+      const annEl = document.getElementById('plBigAnnounce');
+      if (annEl) {
+        const ann = (r.lastAnnouncement && r.autoPhase === 'transition_pause') ? r.lastAnnouncement : null;
+        if (ann) {
+          const toneMap = {
+            peace: 'border-emerald-400/80 bg-emerald-950/90 text-emerald-100',
+            death: 'border-rose-500/85 bg-rose-950/90 text-rose-100',
+            exile: 'border-rose-500/85 bg-rose-950/90 text-rose-100',
+            idiot: 'border-amber-400/85 bg-amber-950/90 text-amber-100',
+            tie: 'border-amber-400/80 bg-stone-900/95 text-amber-100'
+          };
+          annEl.className = 'rounded-3xl p-6 text-center space-y-2 border-2 shadow-2xl ' + (toneMap[ann.tone] || 'border-amber-400/80 bg-stone-900/95 text-amber-100');
+          document.getElementById('plBigAnnounceIcon').textContent = ann.icon || '';
+          document.getElementById('plBigAnnounceTitle').textContent = ann.title || '';
+          document.getElementById('plBigAnnounceDetail').textContent = ann.detail || '';
+        } else {
+          annEl.classList.add('hidden');
+        }
+      }
+
       // Dynamic Action Prompt (Night / Vote)
       const actionBox = document.getElementById('plActionBox');
       const ap = currentMe ? currentMe.actionPrompt : null;
@@ -913,7 +941,30 @@
           wrap.appendChild(info); wrap.appendChild(btns);
           ctrl.appendChild(wrap);
         };
-        if (ap.kind === 'night_witch') {
+        if (ap.kind === 'night_seer_result') {
+          const resCard = document.createElement('div');
+          const toneCls = ap.isPsychic
+            ? 'border-cyan-400/80 bg-cyan-950/75 text-cyan-100'
+            : (ap.isWolf
+              ? 'border-rose-500/90 bg-rose-950/80 text-rose-100'
+              : 'border-emerald-400/85 bg-emerald-950/80 text-emerald-100');
+          resCard.className = 'w-full rounded-2xl p-5 text-center space-y-3 border-2 shadow-xl ' + toneCls;
+          const badge = document.createElement('div');
+          badge.className = 'text-xs font-bold tracking-widest opacity-85';
+          badge.textContent = ap.isPsychic ? '🔮 通靈結果（只有你看得到）' : (ap.isWolf ? '🐺 查驗結果：狼人！' : '✨ 查驗結果：好人！');
+          const txt = document.createElement('div');
+          txt.className = 'font-serif-tc text-2xl sm:text-3xl font-black leading-snug';
+          txt.textContent = ap.resultText || '';
+          const ackBtn = document.createElement('button');
+          ackBtn.type = 'button';
+          ackBtn.className = 'btn-gold rounded-xl px-6 py-3 text-sm sm:text-base font-black shadow-lg mt-2';
+          ackBtn.textContent = '✅ 我看完了，閉眼';
+          ackBtn.addEventListener('click', () => send({ type: 'player_action', action: 'seer_ack' }));
+          resCard.appendChild(badge);
+          resCard.appendChild(txt);
+          resCard.appendChild(ackBtn);
+          ctrl.appendChild(resCard);
+        } else if (ap.kind === 'night_witch') {
           if (ap.canSave && ap.victim) {
             const isSel = window._pendingPayload && window._pendingPayload.action === 'save';
             const b = document.createElement('button');
