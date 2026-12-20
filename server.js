@@ -343,7 +343,7 @@ function checkSideKillWin(room) {
     finishGame(room, '🐺 狼人數量已不低於好人（投票優勢），狼人陣營獲勝！', '狼人陣營獲勝！全員揭曉');
     return true;
   }
-  if (room.players.length <= 7) {
+  if (room.winMode === 'city') {
     if (aliveGoods.length === 0 && aliveThird.length === 0) {
       finishGame(room, '🐺 狼人已殺光所有好人與第三方（屠城），狼人陣營獲勝！', '狼人陣營獲勝！全員揭曉');
       return true;
@@ -797,7 +797,15 @@ function resolveAutoDawn(room) {
             finishGame(room, '🎉 所有狼人陣營角色已出局，好人陣營獲勝！', '好人陣營獲勝！全員揭曉');
             return;
           }
-          if (aliveGodsAfter.length === 0 || aliveVillagersAfter.length === 0) {
+          const aliveGoodsAfter = aliveAfter.filter(p => !isEffectiveWolf(room, p) && !THIRD_ROLES.has(p.role));
+          const aliveThirdAfter = aliveAfter.filter(p => THIRD_ROLES.has(p.role));
+          if (room.winMode === 'city') {
+            if (aliveGoodsAfter.length === 0 && aliveThirdAfter.length === 0) {
+              addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜 ${room.players.indexOf(wolfVictim) + 1}號 ${wolfVictim.name} 出局。`);
+              finishGame(room, '🐺 狼刀在先！狼人已殺光所有好人與第三方（屠城），狼人陣營獲勝！', '狼人陣營獲勝！全員揭曉');
+              return;
+            }
+          } else if (aliveThirdAfter.length === 0 && (aliveGodsAfter.length === 0 || aliveVillagersAfter.length === 0)) {
             const reason = aliveGodsAfter.length === 0 ? '屠神' : '屠民';
             addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜 ${room.players.indexOf(wolfVictim) + 1}號 ${wolfVictim.name} 出局。`);
             finishGame(room, `🐺 狼刀在先！狼人已達成${reason}條件，狼人陣營獲勝！`, '狼人陣營獲勝！全員揭曉');
@@ -1929,6 +1937,7 @@ function buildPublicRoomState(room, viewer) {
     voteDurationSec: room.voteDurationSec,
     wolfDurationSec: room.wolfDurationSec || 180,
     enableSheriff: Boolean(room.enableSheriff),
+    winMode: room.winMode === 'city' ? 'city' : 'side',
     sheriffId: room.sheriffId || null,
     sheriffLost: Boolean(room.sheriffLost),
     debugEnabled: Boolean(DEBUG_PASSWORD),
@@ -2084,6 +2093,7 @@ wss.on('connection', (ws) => {
           voteDurationSec: sanitizeSeconds(msg.voteDurationSec, TIMING.voteSec, 30, 300),
           wolfDurationSec: TIMING.wolfSec,
           enableSheriff: false,
+          winMode: 'side',
           sheriffId: null,
           sheriffLost: false,
           sheriffDone: false,
@@ -2284,6 +2294,7 @@ wss.on('connection', (ws) => {
         if (msg.speechDurationSec !== undefined) boundRoom.speechDurationSec = sanitizeSeconds(msg.speechDurationSec, TIMING.speechSec, 15, 300);
         if (msg.voteDurationSec !== undefined) boundRoom.voteDurationSec = sanitizeSeconds(msg.voteDurationSec, TIMING.voteSec, 30, 300);
         if (msg.enableSheriff !== undefined) boundRoom.enableSheriff = Boolean(msg.enableSheriff);
+        if (msg.winMode === 'city' || msg.winMode === 'side') boundRoom.winMode = msg.winMode;
         if (msg.counts) boundRoom.counts = sanitizeCounts(msg.counts);
         broadcastRoom(boundRoom);
         break;
