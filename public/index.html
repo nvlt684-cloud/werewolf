@@ -406,7 +406,7 @@
       <!-- Private Role Card -->
       <div id="plRoleArea" class="hidden flex flex-col items-center space-y-3">
         <p class="text-xs text-stone-400">輕觸卡牌翻面查看或遮蔽你的私密身分</p>
-        <div id="plQuickRoleGuide" class="w-full max-w-sm rounded-2xl border border-amber-400/30 bg-black/40 px-4 py-2.5 text-xs space-y-1">
+        <div id="plQuickRoleGuide" class="hidden w-full max-w-sm rounded-2xl border border-amber-400/30 bg-black/40 px-4 py-2.5 text-xs space-y-1">
           <div class="flex items-center justify-between">
             <span id="qrgTitle" class="font-bold text-amber-200"></span>
             <span class="text-[10px] text-stone-400">3秒速讀</span>
@@ -1210,7 +1210,9 @@
       }
       const turnKey = `${r.round}_${r.autoPhase}_${isMyTurnNow ? 1 : 0}`;
       if (window._lastTurnKey && window._lastTurnKey !== turnKey) {
-        const wokeUp = isMyTurnNow || (String(window._lastPhase || '').startsWith('night_') && !isNightPhase && r.status === 'playing');
+        const isSpectating = Boolean(currentMe && currentMe.canSpectate && currentMe.spectatorOn);
+        const wasNightPhase = String(window._lastPhase || '').startsWith('night_');
+        const wokeUp = !isSpectating && ((isNightPhase && isMyTurnNow) || (wasNightPhase && !isNightPhase && r.status === 'playing'));
         if (wokeUp) triggerWakeAlert();
       }
       window._lastTurnKey = turnKey;
@@ -1268,6 +1270,8 @@
         document.getElementById('qrgTitle').textContent = `${rm.name}（${rm.teamLabel}）`;
         document.getElementById('qrgAction').textContent = `🔹 ${qg.action}`;
         document.getElementById('qrgTip').textContent = qg.tip ? `💡 ${qg.tip}` : '';
+        const isCardFlipped = document.getElementById('plFlipCard')?.classList.contains('flipped');
+        document.getElementById('plQuickRoleGuide')?.classList.toggle('hidden', !isCardFlipped);
 
         const sh = document.getElementById('plSeerHistory');
         if (currentMe.seerResults && currentMe.seerResults.length) {
@@ -1278,6 +1282,8 @@
         }
       } else {
         roleArea.classList.add('hidden');
+        document.getElementById('plFlipCard')?.classList.remove('flipped');
+        document.getElementById('plQuickRoleGuide')?.classList.add('hidden');
       }
 
       document.getElementById('plPlayersGrid').innerHTML = r.players.map(p => {
@@ -1408,7 +1414,8 @@
       document.querySelectorAll('.phase-btn').forEach(b => b.addEventListener('click', () => send({ type: 'host_set_phase', label: b.dataset.phase })));
 
       document.getElementById('plFlipCard').addEventListener('click', function () {
-        this.classList.toggle('flipped');
+        const isFlipped = this.classList.toggle('flipped');
+        document.getElementById('plQuickRoleGuide')?.classList.toggle('hidden', !isFlipped);
       });
 
       const updateTimer = () => {
