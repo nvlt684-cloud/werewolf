@@ -59,7 +59,7 @@
       justify-content: center;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 1.8s ease-in-out;
+      transition: opacity 2.2s ease-in-out;
     }
     #nightFadeOverlay.active {
       opacity: 1;
@@ -103,6 +103,7 @@
     <div id="roleCheatList" class="overflow-y-auto space-y-2 pr-1 text-xs flex-1"></div>
   </div>
 </div>
+<button id="btnCornerRolePeek" type="button" class="hidden fixed bottom-4 right-4 z-40 rounded-full border border-amber-400/60 bg-[#131826]/95 px-4 py-2 text-xs font-bold text-amber-200 shadow-2xl backdrop-blur-md hover:bg-[#1e263d]">🃏 查看我的身分</button>
 <div id="qrModal" class="hidden fixed inset-0 z-[96] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
   <div class="glass w-full max-w-xs rounded-3xl border border-amber-400/45 p-6 text-center space-y-4 shadow-2xl">
     <div class="space-y-1">
@@ -319,6 +320,10 @@
             <input id="plOwnerVoteSec" type="number" min="30" max="300" value="120" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
             <span>秒</span>
           </div>
+          <label class="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-black/30 px-2.5 py-1 text-[11px] text-amber-200 cursor-pointer">
+            <input id="plOwnerEnableSheriff" type="checkbox" class="accent-amber-400" />
+            <span>🎖️ 警長模式</span>
+          </label>
           <button id="btnPlOwnerFillBots" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-cyan-200">🤖 補滿機器人</button>
           <button id="btnPlOwnerStart" type="button" class="btn-gold rounded-lg px-4 py-1 text-xs ml-auto">開始發牌</button>
         </div>
@@ -405,6 +410,8 @@
 
       <!-- Private Role Card -->
       <div id="plRoleArea" class="hidden flex flex-col items-center space-y-3">
+        <button id="btnToggleRoleCard" type="button" class="btn-ghost rounded-full border border-amber-400/35 bg-black/40 px-4 py-1.5 text-xs font-semibold text-amber-200">收起身分牌</button>
+        <div id="plRoleCardBody" class="flex flex-col items-center space-y-3 w-full">
         <p class="text-xs text-stone-400">輕觸卡牌翻面查看或遮蔽你的私密身分</p>
         <div id="plQuickRoleGuide" class="hidden w-full max-w-sm rounded-2xl border border-amber-400/30 bg-black/40 px-4 py-2.5 text-xs space-y-1">
           <div class="flex items-center justify-between">
@@ -427,6 +434,7 @@
               <p id="plRoleDesc" class="text-xs leading-relaxed text-stone-300"></p>
             </div>
           </div>
+        </div>
         </div>
         <div id="plSeerHistory" class="hidden w-full max-w-md rounded-xl border border-cyan-400/35 bg-cyan-950/35 p-3 text-xs text-cyan-100 space-y-1"></div>
       </div>
@@ -846,6 +854,8 @@
         document.getElementById('plOwnerCountBadge').textContent = `已加入 ${r.players.length} 人／已配 ${getCountsTotal(r.counts)} 張卡`;
         document.getElementById('plOwnerSpeechSec').value = r.speechDurationSec || 60;
         document.getElementById('plOwnerVoteSec').value = r.voteDurationSec || 120;
+        const shCb = document.getElementById('plOwnerEnableSheriff');
+        if (shCb) shCb.checked = Boolean(r.enableSheriff);
         renderRolePicker(document.getElementById('plOwnerRoleFilters'), document.getElementById('plOwnerRoleGrid'), r);
       }
 
@@ -1009,6 +1019,96 @@
               }
             });
             ctrl.appendChild(sd);
+          }
+        } else if (ap.kind === 'sheriff_signup') {
+          const bJoin = document.createElement('button');
+          bJoin.type = 'button';
+          bJoin.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm font-bold shadow-lg';
+          bJoin.textContent = '✋ 我要上警';
+          bJoin.addEventListener('click', () => send({ type: 'player_action', action: 'sheriff_join' }));
+          const bSkip = document.createElement('button');
+          bSkip.type = 'button';
+          bSkip.className = 'btn-ghost rounded-xl px-5 py-2.5 text-sm text-stone-200';
+          bSkip.textContent = '🙅 不上警';
+          bSkip.addEventListener('click', () => send({ type: 'player_action', action: 'sheriff_skip' }));
+          ctrl.appendChild(bJoin); ctrl.appendChild(bSkip);
+        } else if (ap.kind === 'sheriff_speech') {
+          const bDone = document.createElement('button');
+          bDone.type = 'button';
+          bDone.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm font-bold shadow-lg';
+          bDone.textContent = '✅ 結束發言';
+          bDone.addEventListener('click', () => send({ type: 'player_action', action: 'end_speech' }));
+          const bW = document.createElement('button');
+          bW.type = 'button';
+          bW.className = 'btn-ghost rounded-xl px-4 py-2.5 text-xs text-rose-200 border border-rose-400/40';
+          bW.textContent = '🏳️ 退水（退出競選）';
+          bW.addEventListener('click', () => send({ type: 'player_action', action: 'sheriff_withdraw' }));
+          ctrl.appendChild(bDone); ctrl.appendChild(bW);
+        } else if (ap.kind === 'sheriff_vote') {
+          (ap.targets || []).forEach(t => {
+            const vb = document.createElement('button');
+            vb.type = 'button';
+            vb.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-amber-100 hover:border-amber-400/60';
+            vb.textContent = `${t.seat}號 ${t.name}`;
+            vb.addEventListener('click', () => {
+              if (confirm(`確定把警長票投給 ${t.seat}號 ${t.name} 嗎？`)) {
+                send({ type: 'player_action', targetId: t.id });
+              }
+            });
+            ctrl.appendChild(vb);
+          });
+          const ab = document.createElement('button');
+          ab.type = 'button';
+          ab.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-stone-300';
+          ab.textContent = '棄票';
+          ab.addEventListener('click', () => {
+            if (confirm('確定要棄票嗎？')) send({ type: 'player_action', targetId: 'abstain' });
+          });
+          ctrl.appendChild(ab);
+        } else if (ap.kind === 'sheriff_transfer') {
+          (ap.targets || []).forEach(t => {
+            const tb = document.createElement('button');
+            tb.type = 'button';
+            tb.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-amber-100 hover:border-amber-400/60';
+            tb.textContent = `傳給 ${t.seat}號 ${t.name}`;
+            tb.addEventListener('click', () => {
+              if (confirm(`確定把警徽移交給 ${t.seat}號 ${t.name} 嗎？`)) {
+                send({ type: 'player_action', targetId: t.id });
+              }
+            });
+            ctrl.appendChild(tb);
+          });
+          const tear = document.createElement('button');
+          tear.type = 'button';
+          tear.className = 'btn-crimson rounded-xl px-3.5 py-2 text-xs font-bold';
+          tear.textContent = '💔 撕毀警徽';
+          tear.addEventListener('click', () => {
+            if (confirm('確定撕毀警徽（警徽流失）嗎？')) send({ type: 'player_action', targetId: 'tear' });
+          });
+          ctrl.appendChild(tear);
+        } else if (ap.kind === 'role_reveal') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm font-bold shadow-lg';
+          btn.textContent = `✅ 我已看完，準備入夜（${ap.readyCount} / ${ap.totalCount}）`;
+          btn.addEventListener('click', () => {
+            window._roleCardCollapsed = true;
+            document.getElementById('plFlipCard')?.classList.remove('flipped');
+            document.getElementById('plQuickRoleGuide')?.classList.add('hidden');
+            document.getElementById('plRoleCardBody')?.classList.add('hidden');
+            const toggleBtn = document.getElementById('btnToggleRoleCard');
+            if (toggleBtn) toggleBtn.textContent = '🃏 展開身分牌與介紹';
+            document.getElementById('btnCornerRolePeek')?.classList.remove('hidden');
+            send({ type: 'player_action', action: 'role_ready' });
+          });
+          ctrl.appendChild(btn);
+          if (isOwner) {
+            const skip = document.createElement('button');
+            skip.type = 'button';
+            skip.className = 'btn-ghost rounded-xl px-4 py-2.5 text-xs text-stone-300';
+            skip.textContent = '直接入夜';
+            skip.addEventListener('click', () => send({ type: 'owner_force_next' }));
+            ctrl.appendChild(skip);
           }
         } else if (ap.kind === 'waiting' && ap.canKnightDuel && Array.isArray(ap.knightTargets)) {
           const lbl = document.createElement('span');
@@ -1270,7 +1370,12 @@
         document.getElementById('qrgTitle').textContent = `${rm.name}（${rm.teamLabel}）`;
         document.getElementById('qrgAction').textContent = `🔹 ${qg.action}`;
         document.getElementById('qrgTip').textContent = qg.tip ? `💡 ${qg.tip}` : '';
-        const isCardFlipped = document.getElementById('plFlipCard')?.classList.contains('flipped');
+        const collapsed = Boolean(window._roleCardCollapsed);
+        document.getElementById('plRoleCardBody')?.classList.toggle('hidden', collapsed);
+        const toggleBtn = document.getElementById('btnToggleRoleCard');
+        if (toggleBtn) toggleBtn.textContent = collapsed ? '🃏 展開身分牌與介紹' : '收起身分牌';
+        document.getElementById('btnCornerRolePeek')?.classList.toggle('hidden', !collapsed);
+        const isCardFlipped = !collapsed && document.getElementById('plFlipCard')?.classList.contains('flipped');
         document.getElementById('plQuickRoleGuide')?.classList.toggle('hidden', !isCardFlipped);
 
         const sh = document.getElementById('plSeerHistory');
@@ -1282,8 +1387,11 @@
         }
       } else {
         roleArea.classList.add('hidden');
+        window._roleCardCollapsed = false;
         document.getElementById('plFlipCard')?.classList.remove('flipped');
         document.getElementById('plQuickRoleGuide')?.classList.add('hidden');
+        document.getElementById('plRoleCardBody')?.classList.remove('hidden');
+        document.getElementById('btnCornerRolePeek')?.classList.add('hidden');
       }
 
       document.getElementById('plPlayersGrid').innerHTML = r.players.map(p => {
@@ -1399,6 +1507,9 @@
       document.getElementById('plOwnerVoteSec').addEventListener('change', (e) => {
         send({ type: 'update_config', voteDurationSec: Number(e.target.value) || 120 });
       });
+      document.getElementById('plOwnerEnableSheriff')?.addEventListener('change', (e) => {
+        send({ type: 'update_config', enableSheriff: Boolean(e.target.checked) });
+      });
       document.getElementById('btnPlOwnerStart').addEventListener('click', () => send({ type: 'start_game' }));
       document.getElementById('btnOwnerForceNext').addEventListener('click', () => send({ type: 'owner_force_next' }));
       document.getElementById('btnOwnerEndReveal').addEventListener('click', () => send({ type: 'end_reveal' }));
@@ -1417,6 +1528,24 @@
         const isFlipped = this.classList.toggle('flipped');
         document.getElementById('plQuickRoleGuide')?.classList.toggle('hidden', !isFlipped);
       });
+      const toggleRoleCardPanel = (forceOpen = null) => {
+        const nextCollapsed = forceOpen === true ? false : (forceOpen === false ? true : !window._roleCardCollapsed);
+        window._roleCardCollapsed = nextCollapsed;
+        document.getElementById('plRoleCardBody')?.classList.toggle('hidden', nextCollapsed);
+        const toggleBtn = document.getElementById('btnToggleRoleCard');
+        if (toggleBtn) toggleBtn.textContent = nextCollapsed ? '🃏 展開身分牌與介紹' : '收起身分牌';
+        document.getElementById('btnCornerRolePeek')?.classList.toggle('hidden', !nextCollapsed);
+        if (nextCollapsed) {
+          document.getElementById('plFlipCard')?.classList.remove('flipped');
+          document.getElementById('plQuickRoleGuide')?.classList.add('hidden');
+        } else {
+          document.getElementById('plFlipCard')?.classList.add('flipped');
+          document.getElementById('plQuickRoleGuide')?.classList.remove('hidden');
+          document.getElementById('plRoleArea')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+      document.getElementById('btnToggleRoleCard')?.addEventListener('click', () => toggleRoleCardPanel());
+      document.getElementById('btnCornerRolePeek')?.addEventListener('click', () => toggleRoleCardPanel(true));
 
       const updateTimer = () => {
         const m = String(Math.floor(hostTimerSec / 60)).padStart(2, '0');
