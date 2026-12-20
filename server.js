@@ -18,6 +18,8 @@ const TIMING = {
   wolfSec: 180,
   speechSec: 60,
   voteSec: 120,
+  transitionSec: 6,
+  botDelayMs: 1800,
   rateLimitMax: 20,
   rateLimitWindowMs: 2000
 };
@@ -146,7 +148,30 @@ function sanitizeCounts(raw) {
   return out;
 }
 
+function enterTransitionPause(room, phaseLabel, message, delaySec, onDone) {
+  clearPhaseTimer(room);
+  const sec = Math.max(2, Number(delaySec) || TIMING.transitionSec);
+  room.autoPhase = 'transition_pause';
+  room.phaseLabel = phaseLabel;
+  room.transitionText = message;
+  room.phaseDeadlineAt = Date.now() + sec * 1000;
+  room._pendingTransitionFn = () => {
+    room._pendingTransitionFn = null;
+    room.transitionText = '';
+    if (room.status === 'playing' && !room.withHost) onDone();
+  };
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    const fn = room._pendingTransitionFn;
+    if (fn) {
+      fn();
+      broadcastRoom(room);
+    }
+  }, sec * 1000);
+}
+
 function clearPhaseTimer(room) {
+  room._pendingTransitionFn = null;
   if (room.phaseTimerId) {
     clearTimeout(room.phaseTimerId);
     room.phaseTimerId = null;
@@ -386,6 +411,18 @@ function startWolfPhaseTimer(room) {
   }, sec * 1000);
 }
 
+function startRoleReveal(room) {
+  clearPhaseTimer(room);
+  room.autoPhase = 'role_reveal';
+  room.phaseLabel = '查看身分中・準備入夜';
+  room.roleReadyIds = room.players.filter(p => p.isBot).map(p => p.id);
+  addRoomLog(room, '🃏 發牌完成！請大家翻牌查看自己的身分，確認完畢後按下「我已看完，準備入夜」。');
+  if (room.players.length > 0 && room.roleReadyIds.length >= room.players.length) {
+    room.roleReadyIds = [];
+    enterAutoNight(room);
+  }
+}
+
 function enterAutoNight(room) {
   clearPhaseTimer(room);
   resetNightData(room);
@@ -491,7 +528,7 @@ function startLastWordsQueue(room, playerIds, afterAction, labelPrefix = '遺言
   clearPhaseTimer(room);
   const uniqueIds = Array.from(new Set((playerIds || []).filter(Boolean)));
   if (!uniqueIds.length) {
-    if (afterAction === 'speech') startSequentialSpeech(room);
+    if (afterAction === 'speech') startDaySpeechOrSheriff(room);
     else { room.round += 1; enterAutoNight(room); }
     return;
   }
@@ -526,7 +563,7 @@ function advanceToCurrentLastWords(room) {
     room.lastWordsIdx += 1;
   }
   room.currentSpeakerId = null;
-  if (room.lastWordsAfter === 'speech') startSequentialSpeech(room);
+  if (room.lastWordsAfter === 'speech') startDaySpeechOrSheriff(room);
   else { room.round += 1; enterAutoNight(room); }
 }
 
@@ -537,12 +574,11 @@ function nextLastWordsOrContinue(room) {
   else {
     room.currentSpeakerId = null;
     if (room.lastWordsAfter === 'speech') {
-      addRoomLog(room, '✅ 遺言結束，開始白天依序發言！');
-      startSequentialSpeech(room);
+      addRoomLog(room, '✅ 遺言結束，即將開始白天依序發言。');
+      enterTransitionPause(room, '遺言結束・即將開始發言', '遺言結束，請稍候，即將開始白天依序發言...', 5, () => startDaySpeechOrSheriff(room));
     } else {
-      addRoomLog(room, '✅ 遺言結束，進入夜晚。');
-      room.round += 1;
-      enterAutoNight(room);
+      addRoomLog(room, '✅ 遺言結束，即將進入夜晚。');
+      enterTransitionPause(room, '遺言結束・即將入夜', '遺言結束，即將再次回到天黑...', 2, () => { room.round += 1; enterAutoNight(room); });
     }
   }
 }
@@ -555,7 +591,7 @@ function startHunterShotQueue(room, shooterIds, afterAction, pendingLastWordIds 
       startLastWordsQueue(room, room.pendingLastWordIds, afterAction);
       return;
     }
-    if (afterAction === 'speech') startSequentialSpeech(room);
+    if (afterAction === 'speech') startDaySpeechOrSheriff(room);
     else { room.round += 1; enterAutoNight(room); }
     return;
   }
@@ -575,7 +611,7 @@ function nextHunterShooter(room) {
       startLastWordsQueue(room, lwIds, room.afterShotAction);
       return;
     }
-    if (room.afterShotAction === 'speech') startSequentialSpeech(room);
+    if (room.afterShotAction === 'speech') startDaySpeechOrSheriff(room);
     else { room.round += 1; enterAutoNight(room); }
     return;
   }
@@ -739,16 +775,244 @@ function resolveAutoDawn(room) {
     .filter(p => (p.role === 'hunter' || p.role === 'wolf_king') && !poisonedIds.has(p.id))
     .map(p => p.id);
   if (shooters.length) {
-    startHunterShotQueue(room, shooters, 'speech', nightLastWords, room.round === 1);
+    enterTransitionPause(room, '天亮了・查看昨夜結果', '請先閱讀昨夜公告，稍後進入開槍階段...', TIMING.transitionSec,
+      () => startHunterShotQueue(room, shooters, 'speech', nightLastWords, room.round === 1));
     return;
   }
 
+  const deadIds = deaths.map(p => p.id);
   if (nightLastWords.length) {
-    startLastWordsQueue(room, nightLastWords, 'speech');
+    enterTransitionPause(room, '天亮了・查看昨夜結果', '請先閱讀昨夜公告，稍後進入遺言階段...', TIMING.transitionSec,
+      () => maybeStartSheriffTransfer(room, deadIds, () => startLastWordsQueue(room, nightLastWords, 'speech')));
     return;
   }
 
+  enterTransitionPause(room, '天亮了・查看昨夜結果', '天亮了！等白光散去後，開始個人依序發言...', TIMING.transitionSec,
+    () => maybeStartSheriffTransfer(room, deadIds, () => startDaySpeechOrSheriff(room)));
+}
+
+function startDaySpeechOrSheriff(room) {
+  if (room.enableSheriff && !room.sheriffDone && room.round === 1) {
+    startSheriffSignup(room);
+    return;
+  }
   startSequentialSpeech(room);
+}
+
+function startSheriffSignup(room) {
+  clearPhaseTimer(room);
+  room.autoPhase = 'sheriff_signup';
+  room.phaseLabel = '警長競選・報名上警中';
+  room.sheriffCandidates = [];
+  room.sheriffSignupDone = [];
+  room.sheriffVotes = {};
+  room.sheriffPkCandidates = null;
+  room.sheriffSpeakerIdx = 0;
+  room.phaseEndsAt = Date.now() + 30 * 1000;
+  addRoomLog(room, '🎖️ 警長競選開始！請所有存活玩家選擇「我要上警」或「不上警」（30 秒）。');
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    if (room.status === 'playing' && room.autoPhase === 'sheriff_signup') {
+      finishSheriffSignup(room);
+      broadcastRoom(room);
+    }
+  }, 30 * 1000);
+  scheduleBotActions(room);
+}
+
+function finishSheriffSignup(room) {
+  clearPhaseTimer(room);
+  const alive = room.players.filter(p => p.alive);
+  const cands = (room.sheriffCandidates || []).filter(id => alive.some(p => p.id === id));
+  room.sheriffCandidates = cands;
+  if (cands.length === 0) {
+    room.sheriffDone = true;
+    room.sheriffLost = true;
+    addRoomLog(room, '🎖️ 無人上警，警徽流失！');
+    enterTransitionPause(room, '警徽流失・即將發言', '無人上警，警徽流失，稍後開始白天發言...', 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  if (cands.length >= alive.length) {
+    room.sheriffDone = true;
+    room.sheriffLost = true;
+    addRoomLog(room, '🎖️ 全員上警（無警下投票者），警徽流失！');
+    enterTransitionPause(room, '警徽流失・即將發言', '全員上警無警下票，警徽流失，稍後開始白天發言...', 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  if (cands.length === 1) {
+    room.sheriffDone = true;
+    room.sheriffId = cands[0];
+    const p = room.players.find(x => x.id === cands[0]);
+    const seat = p ? room.players.indexOf(p) + 1 : '?';
+    addRoomLog(room, `🎖️ 僅 ${seat}號 ${p ? p.name : ''} 上警，自動當選警長（白天投票 1.5 票）！`);
+    enterTransitionPause(room, '警長誕生・即將發言', `${seat}號自動當選警長！稍後開始白天發言...`, 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  room.sheriffSpeakerIdx = 0;
+  advanceSheriffSpeaker(room);
+}
+
+function advanceSheriffSpeaker(room) {
+  clearPhaseTimer(room);
+  const alive = room.players.filter(p => p.alive);
+  room.sheriffCandidates = (room.sheriffCandidates || []).filter(id => alive.some(p => p.id === id));
+  if (room.sheriffCandidates.length === 1) {
+    room.sheriffDone = true;
+    room.sheriffId = room.sheriffCandidates[0];
+    const p = room.players.find(x => x.id === room.sheriffId);
+    const seat = p ? room.players.indexOf(p) + 1 : '?';
+    addRoomLog(room, `🎖️ 其他候選人皆已退水，${seat}號 ${p ? p.name : ''} 自動當選警長（白天投票 1.5 票）！`);
+    enterTransitionPause(room, '警長誕生・即將發言', `${seat}號自動當選警長！稍後開始白天發言...`, 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  if (room.sheriffCandidates.length === 0) {
+    room.sheriffDone = true;
+    room.sheriffLost = true;
+    addRoomLog(room, '🎖️ 所有候選人皆已退水，警徽流失！');
+    enterTransitionPause(room, '警徽流失・即將發言', '警徽流失，稍後開始白天發言...', 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  if (room.sheriffSpeakerIdx >= room.sheriffCandidates.length) {
+    startSheriffVote(room, null);
+    return;
+  }
+  const sid = room.sheriffCandidates[room.sheriffSpeakerIdx];
+  const sp = room.players.find(p => p.id === sid);
+  const seat = sp ? room.players.indexOf(sp) + 1 : '?';
+  room.autoPhase = 'sheriff_speech';
+  room.currentSpeakerId = sid;
+  room.phaseLabel = `警長競選・${seat}號發言中`;
+  room.phaseEndsAt = Date.now() + room.speechDurationSec * 1000;
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    if (room.status === 'playing' && room.autoPhase === 'sheriff_speech') {
+      room.sheriffSpeakerIdx += 1;
+      advanceSheriffSpeaker(room);
+      broadcastRoom(room);
+    }
+  }, room.speechDurationSec * 1000);
+  scheduleBotActions(room);
+}
+
+function getEligibleSheriffVoters(room) {
+  return room.players.filter(p => p.alive && !(room.sheriffCandidates || []).includes(p.id));
+}
+
+function startSheriffVote(room, pkCandidates = null) {
+  clearPhaseTimer(room);
+  room.autoPhase = 'sheriff_vote';
+  room.currentSpeakerId = null;
+  room.sheriffVotes = {};
+  room.sheriffPkCandidates = pkCandidates || null;
+  const voters = getEligibleSheriffVoters(room);
+  if (!voters.length) {
+    room.sheriffDone = true;
+    room.sheriffLost = true;
+    addRoomLog(room, '🎖️ 無警下投票者，警徽流失！');
+    enterTransitionPause(room, '警徽流失・即將發言', '無警下投票者，警徽流失，稍後開始白天發言...', 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  room.phaseLabel = pkCandidates ? '警長競選・PK 投票' : '警長競選・警下投票';
+  room.phaseEndsAt = Date.now() + room.voteDurationSec * 1000;
+  addRoomLog(room, pkCandidates ? '🎖️ 警長票數平票，進入 PK 重新投票！' : '🎖️ 上警發言結束，請警下玩家投票選出警長！');
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    if (room.status === 'playing' && room.autoPhase === 'sheriff_vote') {
+      resolveSheriffVote(room);
+      broadcastRoom(room);
+    }
+  }, room.voteDurationSec * 1000);
+  scheduleBotActions(room);
+}
+
+function resolveSheriffVote(room) {
+  clearPhaseTimer(room);
+  const voters = getEligibleSheriffVoters(room);
+  const tally = {};
+  const details = [];
+  for (const p of voters) {
+    const seat = room.players.indexOf(p) + 1;
+    const tid = room.sheriffVotes[p.id];
+    if (tid && tid !== 'abstain') {
+      const t = room.players.find(x => x.id === tid);
+      if (t) {
+        const w = p.id === room.sheriffId ? 1.5 : 1;
+        tally[tid] = (tally[tid] || 0) + w;
+        details.push(`${seat}號${w === 1.5 ? '(警長1.5票)' : ''}→${room.players.indexOf(target) + 1}號`);
+      }
+    } else {
+      details.push(`${seat}號→棄票`);
+    }
+  }
+  addRoomLog(room, `🎖️ 警長票型：${details.join('、') || '無人投票'}`);
+  let max = 0, leaders = [];
+  for (const [tid, c] of Object.entries(tally)) {
+    if (c > max) { max = c; leaders = [tid]; }
+    else if (c === max) leaders.push(tid);
+  }
+  if (leaders.length > 1 && max > 0 && !room.sheriffPkCandidates) {
+    startSheriffVote(room, leaders);
+    return;
+  }
+  room.sheriffDone = true;
+  if (leaders.length !== 1 || max === 0) {
+    room.sheriffLost = true;
+    addRoomLog(room, '🎖️ 平票或無人得票，警徽流失！');
+    enterTransitionPause(room, '警徽流失・即將發言', '警徽流失，稍後開始白天依序發言...', 3, () => startDaySpeechOrSheriff(room));
+    return;
+  }
+  room.sheriffId = leaders[0];
+  const winP = room.players.find(x => x.id === leaders[0]);
+  const seat = winP ? room.players.indexOf(winP) + 1 : '?';
+  addRoomLog(room, `🎖️ 【${seat}號 ${winP ? winP.name : ''}】以 ${max} 票當選警長（白天投票 1.5 票）！`);
+  enterTransitionPause(room, '警長誕生・即將發言', `${seat}號當選警長！稍後開始白天依序發言...`, 3, () => startDaySpeechOrSheriff(room));
+}
+
+function maybeStartSheriffTransfer(room, deadIds, onDone) {
+  if (!room.sheriffId || !deadIds.includes(room.sheriffId)) {
+    onDone();
+    return;
+  }
+  const exSheriff = room.players.find(p => p.id === room.sheriffId);
+  const alive = room.players.filter(p => p.alive);
+  room.sheriffId = null;
+  if (!exSheriff || alive.length === 0) {
+    room.sheriffLost = true;
+    onDone();
+    return;
+  }
+  clearPhaseTimer(room);
+  room.autoPhase = 'sheriff_transfer';
+  room.currentSpeakerId = exSheriff.id;
+  room.phaseLabel = '警長移交警徽中';
+  room.phaseEndsAt = Date.now() + 30 * 1000;
+  room._afterSheriffTransfer = onDone;
+  const seat = room.players.indexOf(exSheriff) + 1;
+  addRoomLog(room, `🎖️ 警長 ${seat}號 出局，請選擇移交警徽給一位存活玩家，或撕毀警徽！`);
+  room.phaseTimerId = setTimeout(() => {
+    room.phaseTimerId = null;
+    if (room.status === 'playing' && room.autoPhase === 'sheriff_transfer') {
+      finishSheriffTransfer(room, null);
+      broadcastRoom(room);
+    }
+  }, 30 * 1000);
+  scheduleBotActions(room);
+}
+
+function finishSheriffTransfer(room, targetId) {
+  clearPhaseTimer(room);
+  const nextFn = room._afterSheriffTransfer;
+  room._afterSheriffTransfer = null;
+  room.currentSpeakerId = null;
+  const t = targetId ? room.players.find(p => p.id === targetId && p.alive) : null;
+  if (t) {
+    room.sheriffId = t.id;
+    addRoomLog(room, `🎖️ 警徽移交給【${room.players.indexOf(t) + 1}號 ${t.name}】！`);
+  } else {
+    room.sheriffLost = true;
+    addRoomLog(room, '💔 警長選擇撕毀警徽，警徽流失！');
+  }
+  if (typeof nextFn === 'function') nextFn();
 }
 
 function startSequentialSpeech(room) {
@@ -906,18 +1170,20 @@ function resolveAutoVotes(room) {
         addRoomLog(room, `⚖️ 【${eSeat}號 ${exiled.name}】以 ${maxVotes} 票被放逐出局（可留最後遺言）！`);
         if (checkSideKillWin(room)) return;
         if (exiled.role === 'hunter' || exiled.role === 'wolf_king') {
-          startHunterShotQueue(room, [exiled.id], 'night', [exiled.id], true);
+          enterTransitionPause(room, '投票結果揭曉・準備開槍', `投票結果已出爐（${eSeat}號出局），稍後進入開槍階段...`, 5,
+            () => startHunterShotQueue(room, [exiled.id], 'night', [exiled.id], true));
           return;
         }
-        startLastWordsQueue(room, [exiled.id], 'night');
+        enterTransitionPause(room, '投票結果揭曉・準備遺言', `投票結果已出爐（${eSeat}號出局），稍後進入遺言階段...`, 5,
+          () => maybeStartSheriffTransfer(room, [exiled.id], () => startLastWordsQueue(room, [exiled.id], 'night')));
         return;
       }
     }
   }
 
   if (checkSideKillWin(room)) return;
-  room.round += 1;
-  enterAutoNight(room);
+  enterTransitionPause(room, '投票結果揭曉・即將入夜', '請查看上方投票結果，稍後將進入夜晚...', TIMING.transitionSec,
+    () => { room.round += 1; enterAutoNight(room); });
 }
 
 // Automated Bot driver for fast debugging & single-user testing!
@@ -1078,6 +1344,41 @@ function scheduleBotActions(room) {
           resolveAutoVotes(room);
         }
       }
+    } else if (room.autoPhase === 'sheriff_signup') {
+      const bots = alive.filter(p => p.isBot && !(room.sheriffSignupDone || []).includes(p.id));
+      if (bots.length) {
+        let candCount = (room.sheriffCandidates || []).length;
+        for (const b of bots) {
+          room.sheriffSignupDone.push(b.id);
+          if (candCount < 2 && Math.random() < 0.35) {
+            room.sheriffCandidates.push(b.id);
+            candCount += 1;
+          }
+        }
+        acted = true;
+        if (room.sheriffSignupDone.length >= alive.length) finishSheriffSignup(room);
+      }
+    } else if (room.autoPhase === 'sheriff_speech') {
+      const sp = room.players.find(p => p.id === room.currentSpeakerId);
+      if (sp && sp.isBot) {
+        room.sheriffSpeakerIdx += 1;
+        advanceSheriffSpeaker(room);
+        acted = true;
+      }
+    } else if (room.autoPhase === 'sheriff_vote') {
+      const voters = getEligibleSheriffVoters(room).filter(p => p.isBot && !room.sheriffVotes[p.id]);
+      if (voters.length) {
+        const pool = (room.sheriffPkCandidates || room.sheriffCandidates || []).filter(id => alive.some(x => x.id === id));
+        for (const v of voters) room.sheriffVotes[v.id] = pool.length ? pickRandom(pool) : 'abstain';
+        acted = true;
+        if (Object.keys(room.sheriffVotes).length >= getEligibleSheriffVoters(room).length) resolveSheriffVote(room);
+      }
+    } else if (room.autoPhase === 'sheriff_transfer') {
+      const ex = room.players.find(p => p.id === room.currentSpeakerId);
+      if (ex && ex.isBot) {
+        finishSheriffTransfer(room, alive.length ? pickRandom(alive).id : null);
+        acted = true;
+      }
     } else if (room.autoPhase === 'hunter_shot') {
       const shooter = room.players.find(p => p.id === room.activeShooter);
       if (shooter && shooter.isBot) {
@@ -1088,11 +1389,86 @@ function scheduleBotActions(room) {
     }
 
     if (acted) broadcastRoom(room);
-  }, 1100);
+  }, TIMING.botDelayMs);
 }
 
 function buildActionPromptForPlayer(room, p) {
   if (room.withHost || room.status !== 'playing') return null;
+
+  if (room.autoPhase === 'transition_pause') {
+    return {
+      kind: 'waiting',
+      text: room.transitionText || '請稍候，正在切換至下一階段...'
+    };
+  }
+
+  if (room.autoPhase === 'sheriff_signup') {
+    if (!p.alive) return { kind: 'waiting', text: '警長競選報名中...' };
+    if ((room.sheriffSignupDone || []).includes(p.id)) {
+      return { kind: 'waiting', text: '已選擇是否上警，等待其他玩家確認...' };
+    }
+    return {
+      kind: 'sheriff_signup',
+      title: '🎖️ 警長競選報名',
+      desc: '警長白天放逐投票擁有 1.5 票，是否要「上警」競選？'
+    };
+  }
+  if (room.autoPhase === 'sheriff_speech') {
+    if (room.currentSpeakerId === p.id) {
+      return {
+        kind: 'sheriff_speech',
+        title: '🎖️ 輪到你上警發言',
+        desc: '請發表你的警長競選演說，說完點「結束發言」或「退水退出競選」。'
+      };
+    }
+    const sp = room.players.find(x => x.id === room.currentSpeakerId);
+    return { kind: 'waiting', text: `上警發言中：${sp ? `${room.players.indexOf(sp) + 1}號 ${sp.name}` : '...'}` };
+  }
+  if (room.autoPhase === 'sheriff_vote') {
+    const voters = getEligibleSheriffVoters(room);
+    if (!voters.some(v => v.id === p.id)) {
+      return { kind: 'waiting', text: '你是上警候選人（警上），請等待警下玩家投票...' };
+    }
+    if (room.sheriffVotes[p.id]) return { kind: 'waiting', text: '已完成警長投票，等待結果...' };
+    const cands = (room.sheriffPkCandidates || room.sheriffCandidates || [])
+      .map(id => room.players.find(x => x.id === id)).filter(x => x && x.alive)
+      .map(x => ({ id: x.id, seat: room.players.indexOf(x) + 1, name: x.name }));
+    return {
+      kind: 'sheriff_vote',
+      title: room.sheriffPkCandidates ? '🎖️ 警長 PK 投票' : '🎖️ 警下投選警長',
+      desc: '請選擇一位上警候選人成為警長，或棄票：',
+      targets: cands
+    };
+  }
+  if (room.autoPhase === 'sheriff_transfer') {
+    if (room.currentSpeakerId === p.id) {
+      return {
+        kind: 'sheriff_transfer',
+        title: '🎖️ 移交警徽',
+        desc: '你已出局，請選擇一位存活玩家接任警長，或選擇撕毀警徽：',
+        targets: room.players.map((x, i) => ({ id: x.id, seat: i + 1, name: x.name })).filter((_, idx) => room.players[idx].alive)
+      };
+    }
+    return { kind: 'waiting', text: '警長正在決定移交或撕毀警徽...' };
+  }
+
+  if (room.autoPhase === 'role_reveal') {
+    const readyList = Array.isArray(room.roleReadyIds) ? room.roleReadyIds : [];
+    const total = room.players.length;
+    if (readyList.includes(p.id)) {
+      return {
+        kind: 'waiting',
+        text: `已確認身分（${readyList.length} / ${total} 人），等待其他玩家看完後進入第 1 夜...`
+      };
+    }
+    return {
+      kind: 'role_reveal',
+      title: '🃏 查看你的身分',
+      desc: '請先輕觸下方卡牌翻面查看你的身分，看完記得蓋回卡牌防止偷看，再按下方按鈕準備入夜。',
+      readyCount: readyList.length,
+      totalCount: total
+    };
+  }
 
   if (room.autoPhase === 'hunter_shot') {
     if (room.activeShooter === p.id) {
@@ -1342,6 +1718,9 @@ function buildPublicRoomState(room, viewer) {
     speechDurationSec: room.speechDurationSec,
     voteDurationSec: room.voteDurationSec,
     wolfDurationSec: room.wolfDurationSec || 180,
+    enableSheriff: Boolean(room.enableSheriff),
+    sheriffId: room.sheriffId || null,
+    sheriffLost: Boolean(room.sheriffLost),
     debugEnabled: Boolean(DEBUG_PASSWORD),
     debugUnlocked: Boolean(isOwnerViewer && room.debugUnlocked),
     debugRevealAll: Boolean(isOwnerViewer && room.debugRevealAll),
@@ -1380,6 +1759,7 @@ function buildPublicRoomState(room, viewer) {
       isOwner: Boolean(p.isOwner),
       isBot: Boolean(p.isBot),
       idiotRevealed: Boolean(p.idiotRevealed),
+      isSheriff: room.sheriffId === p.id,
       isSpeaking: (room.autoPhase === 'day_speak' || room.autoPhase === 'last_words') && room.currentSpeakerId === p.id,
       connected: p.isBot || Boolean(p.ws && p.ws.readyState === WebSocket.OPEN),
       role: (revealAll || (p.role === 'idiot' && p.idiotRevealed)) ? p.role : null
@@ -1493,6 +1873,15 @@ wss.on('connection', (ws) => {
           speechDurationSec: sanitizeSeconds(msg.speechDurationSec, TIMING.speechSec, 15, 300),
           voteDurationSec: sanitizeSeconds(msg.voteDurationSec, TIMING.voteSec, 30, 300),
           wolfDurationSec: TIMING.wolfSec,
+          enableSheriff: false,
+          sheriffId: null,
+          sheriffLost: false,
+          sheriffDone: false,
+          sheriffCandidates: [],
+          sheriffSignupDone: [],
+          sheriffVotes: {},
+          sheriffPkCandidates: null,
+          sheriffSpeakerIdx: 0,
           debugUnlocked: false,
           debugRevealAll: false,
           debugOwnerRole: '',
@@ -1662,6 +2051,7 @@ wss.on('connection', (ws) => {
         if (msg.targetCount !== undefined) boundRoom.targetCount = Math.max(4, Math.min(24, Math.floor(Number(msg.targetCount) || 6)));
         if (msg.speechDurationSec !== undefined) boundRoom.speechDurationSec = sanitizeSeconds(msg.speechDurationSec, TIMING.speechSec, 15, 300);
         if (msg.voteDurationSec !== undefined) boundRoom.voteDurationSec = sanitizeSeconds(msg.voteDurationSec, TIMING.voteSec, 30, 300);
+        if (msg.enableSheriff !== undefined) boundRoom.enableSheriff = Boolean(msg.enableSheriff);
         if (msg.counts) boundRoom.counts = sanitizeCounts(msg.counts);
         broadcastRoom(boundRoom);
         break;
@@ -1724,6 +2114,9 @@ wss.on('connection', (ws) => {
         boundRoom.lastGuardTargetId = null;
         boundRoom.lastExiledPlayer = null;
         boundRoom.lovers = null; boundRoom.wildChildIdolId = null; boundRoom.wildChildTurned = false; boundRoom.prevDreamerTargetId = null; boundRoom.lastDreamerTargetId = null; boundRoom.crowCursedId = null; boundRoom.knightUsed = false; boundRoom.godsDisabled = false; boundRoom.charmedIds = [];
+        boundRoom.sheriffId = null; boundRoom.sheriffLost = false; boundRoom.sheriffDone = false;
+        boundRoom.sheriffCandidates = []; boundRoom.sheriffSignupDone = []; boundRoom.sheriffVotes = {};
+        boundRoom.sheriffPkCandidates = null; boundRoom.sheriffSpeakerIdx = 0;
         boundRoom.lastWordsQueue = [];
         boundRoom.lastWordsIdx = 0;
         boundRoom.lastWordsAfter = null;
@@ -1734,7 +2127,7 @@ wss.on('connection', (ws) => {
         resetNightData(boundRoom);
 
         if (boundRoom.withHost) boundRoom.phaseLabel = '已發牌・第 1 夜';
-        else enterAutoNight(boundRoom);
+        else startRoleReveal(boundRoom);
         broadcastRoom(boundRoom);
         break;
       }
@@ -1743,6 +2136,49 @@ wss.on('connection', (ws) => {
         if (!boundRoom || boundRoom.withHost || boundRoom.status !== 'playing') return;
         const p = boundRoom.players.find(x => x.id === boundPlayerId);
         if (!p) return;
+
+        if (boundRoom.autoPhase === 'sheriff_signup' && p.alive) {
+          if (!boundRoom.sheriffSignupDone.includes(p.id)) {
+            boundRoom.sheriffSignupDone.push(p.id);
+            if (msg.action === 'sheriff_join') boundRoom.sheriffCandidates.push(p.id);
+          }
+          const aliveCount = boundRoom.players.filter(x => x.alive).length;
+          if (boundRoom.sheriffSignupDone.length >= aliveCount) finishSheriffSignup(boundRoom);
+          return broadcastRoom(boundRoom);
+        }
+        if (boundRoom.autoPhase === 'sheriff_speech' && boundRoom.currentSpeakerId === p.id) {
+          if (msg.action === 'sheriff_withdraw') {
+            boundRoom.sheriffCandidates = (boundRoom.sheriffCandidates || []).filter(id => id !== p.id);
+            addRoomLog(boundRoom, `🏳️ ${boundRoom.players.indexOf(p) + 1}號 ${p.name} 選擇退水，退出警長競選。`);
+            advanceSheriffSpeaker(boundRoom);
+          } else {
+            boundRoom.sheriffSpeakerIdx += 1;
+            advanceSheriffSpeaker(boundRoom);
+          }
+          return broadcastRoom(boundRoom);
+        }
+        if (boundRoom.autoPhase === 'sheriff_vote') {
+          if (getEligibleSheriffVoters(boundRoom).some(v => v.id === p.id)) {
+            boundRoom.sheriffVotes[p.id] = msg.targetId || 'abstain';
+            if (Object.keys(boundRoom.sheriffVotes).length >= getEligibleSheriffVoters(boundRoom).length) resolveSheriffVote(boundRoom);
+          }
+          return broadcastRoom(boundRoom);
+        }
+        if (boundRoom.autoPhase === 'sheriff_transfer' && boundRoom.currentSpeakerId === p.id) {
+          finishSheriffTransfer(boundRoom, msg.targetId === 'tear' ? null : msg.targetId);
+          return broadcastRoom(boundRoom);
+        }
+
+        if (boundRoom.autoPhase === 'role_reveal' && msg.action === 'role_ready') {
+          if (!Array.isArray(boundRoom.roleReadyIds)) boundRoom.roleReadyIds = [];
+          if (!boundRoom.roleReadyIds.includes(p.id)) boundRoom.roleReadyIds.push(p.id);
+          if (boundRoom.roleReadyIds.length >= boundRoom.players.length) {
+            boundRoom.roleReadyIds = [];
+            enterTransitionPause(boundRoom, '全員已確認・準備入夜', '所有人都已看完身分，即將慢慢天黑...', 2,
+              () => enterAutoNight(boundRoom));
+          }
+          return broadcastRoom(boundRoom);
+        }
 
         if (boundRoom.autoPhase === 'hunter_shot' && boundRoom.activeShooter === p.id) {
           executeShot(boundRoom, p, msg.targetId || 'skip');
@@ -1952,7 +2388,17 @@ wss.on('connection', (ws) => {
         if (!boundRoom || boundRoom.withHost || boundRoom.status !== 'playing') return;
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
         if (!me || !me.isOwner) return;
-        if (boundRoom.autoPhase === 'last_words') nextLastWordsOrContinue(boundRoom);
+        if (boundRoom.autoPhase === 'transition_pause' && typeof boundRoom._pendingTransitionFn === 'function') {
+          const fn = boundRoom._pendingTransitionFn;
+          clearPhaseTimer(boundRoom);
+          fn();
+        }
+        else if (boundRoom.autoPhase === 'sheriff_signup') finishSheriffSignup(boundRoom);
+        else if (boundRoom.autoPhase === 'sheriff_speech') { boundRoom.sheriffSpeakerIdx += 1; advanceSheriffSpeaker(boundRoom); }
+        else if (boundRoom.autoPhase === 'sheriff_vote') resolveSheriffVote(boundRoom);
+        else if (boundRoom.autoPhase === 'sheriff_transfer') finishSheriffTransfer(boundRoom, null);
+        else if (boundRoom.autoPhase === 'role_reveal') { boundRoom.roleReadyIds = []; enterAutoNight(boundRoom); }
+        else if (boundRoom.autoPhase === 'last_words') nextLastWordsOrContinue(boundRoom);
         else if (boundRoom.autoPhase === 'day_speak') nextSpeakerOrVote(boundRoom);
         else if (boundRoom.autoPhase === 'day_vote') resolveAutoVotes(boundRoom);
         else if (boundRoom.autoPhase === 'hunter_shot') nextHunterShooter(boundRoom);
@@ -2079,11 +2525,14 @@ wss.on('connection', (ws) => {
         boundRoom.prevDreamerTargetId = null; boundRoom.lastDreamerTargetId = null;
         boundRoom.crowCursedId = null; boundRoom.knightUsed = false; boundRoom.godsDisabled = false;
         boundRoom.charmedIds = []; boundRoom.logs = []; boundRoom.wolfChat = [];
+        boundRoom.sheriffId = null; boundRoom.sheriffLost = false; boundRoom.sheriffDone = false;
+        boundRoom.sheriffCandidates = []; boundRoom.sheriffSignupDone = []; boundRoom.sheriffVotes = {};
+        boundRoom.sheriffPkCandidates = null; boundRoom.sheriffSpeakerIdx = 0;
         boundRoom.lastWordsQueue = []; boundRoom.lastWordsIdx = 0; boundRoom.lastWordsAfter = null;
         boundRoom.pendingLastWordIds = []; boundRoom.allowLastWordsForShot = false;
         resetNightData(boundRoom);
         if (boundRoom.withHost) boundRoom.phaseLabel = '已重新發牌・第 1 夜';
-        else enterAutoNight(boundRoom);
+        else startRoleReveal(boundRoom);
         broadcastRoom(boundRoom);
         break;
       }
