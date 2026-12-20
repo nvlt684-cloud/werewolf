@@ -347,6 +347,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button id="btnDebugFastTimers" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-amber-200">⚡ 極速秒數(10/15/30s)</button>
+          <button id="btnDebugRestoreTimers" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-stone-200">⏱ 恢復預設秒數</button>
           <button id="btnDebugRevealToggle" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-cyan-200">👁️ 看穿全員身分</button>
           <div id="plDebugRoleWrap" class="flex items-center gap-1 text-[11px] text-stone-300">
             <span>指定開局身分：</span>
@@ -1044,48 +1045,90 @@
           bW.textContent = '🏳️ 退水（退出競選）';
           bW.addEventListener('click', () => send({ type: 'player_action', action: 'sheriff_withdraw' }));
           ctrl.appendChild(bDone); ctrl.appendChild(bW);
+        } else if (ap.kind === 'sheriff_order') {
+          const bNorm = document.createElement('button');
+          bNorm.type = 'button';
+          bNorm.className = 'btn-gold rounded-xl px-5 py-2.5 text-sm font-bold shadow-lg';
+          bNorm.textContent = '➡️ 順時針（1 號開始）';
+          bNorm.addEventListener('click', () => send({ type: 'player_action', order: 'normal' }));
+          const bRev = document.createElement('button');
+          bRev.type = 'button';
+          bRev.className = 'btn-ghost rounded-xl px-5 py-2.5 text-sm text-amber-100 border border-amber-400/40';
+          bRev.textContent = '⬅️ 逆時針（尾號開始）';
+          bRev.addEventListener('click', () => send({ type: 'player_action', order: 'reverse' }));
+          ctrl.appendChild(bNorm); ctrl.appendChild(bRev);
         } else if (ap.kind === 'sheriff_vote') {
+          let pendingChoice = null;
+          const confirmBar = document.createElement('div');
+          confirmBar.className = 'hidden w-full flex flex-wrap items-center gap-2 pt-2 border-t border-white/10';
+          const statusTxt = document.createElement('span');
+          statusTxt.className = 'text-xs font-bold text-amber-200';
+          const goBtn = document.createElement('button');
+          goBtn.type = 'button';
+          goBtn.className = 'btn-gold rounded-xl px-4 py-1.5 text-xs font-bold';
+          goBtn.textContent = '✓ 確認投出警長票';
+          goBtn.addEventListener('click', () => {
+            if (pendingChoice !== null) send({ type: 'player_action', targetId: pendingChoice });
+          });
+          confirmBar.appendChild(statusTxt); confirmBar.appendChild(goBtn);
+          const selectVote = (tid, label, activeBtn) => {
+            pendingChoice = tid;
+            ctrl.querySelectorAll('[data-shv]').forEach(el => el.classList.remove('border-amber-400', 'bg-amber-500/20'));
+            activeBtn.classList.add('border-amber-400', 'bg-amber-500/20');
+            statusTxt.textContent = `已選：${label}`;
+            confirmBar.classList.remove('hidden');
+          };
           (ap.targets || []).forEach(t => {
             const vb = document.createElement('button');
-            vb.type = 'button';
+            vb.type = 'button'; vb.dataset.shv = '1';
             vb.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-amber-100 hover:border-amber-400/60';
             vb.textContent = `${t.seat}號 ${t.name}`;
-            vb.addEventListener('click', () => {
-              if (confirm(`確定把警長票投給 ${t.seat}號 ${t.name} 嗎？`)) {
-                send({ type: 'player_action', targetId: t.id });
-              }
-            });
+            vb.addEventListener('click', () => selectVote(t.id, `${t.seat}號 ${t.name}`, vb));
             ctrl.appendChild(vb);
           });
           const ab = document.createElement('button');
-          ab.type = 'button';
+          ab.type = 'button'; ab.dataset.shv = '1';
           ab.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-stone-300';
           ab.textContent = '棄票';
-          ab.addEventListener('click', () => {
-            if (confirm('確定要棄票嗎？')) send({ type: 'player_action', targetId: 'abstain' });
-          });
+          ab.addEventListener('click', () => selectVote('abstain', '棄票', ab));
           ctrl.appendChild(ab);
+          ctrl.appendChild(confirmBar);
         } else if (ap.kind === 'sheriff_transfer') {
+          let pendingChoice = null;
+          const confirmBar = document.createElement('div');
+          confirmBar.className = 'hidden w-full flex flex-wrap items-center gap-2 pt-2 border-t border-white/10';
+          const statusTxt = document.createElement('span');
+          statusTxt.className = 'text-xs font-bold text-amber-200';
+          const goBtn = document.createElement('button');
+          goBtn.type = 'button';
+          goBtn.className = 'btn-gold rounded-xl px-4 py-1.5 text-xs font-bold';
+          goBtn.textContent = '✓ 確認執行';
+          goBtn.addEventListener('click', () => {
+            if (pendingChoice !== null) send({ type: 'player_action', targetId: pendingChoice });
+          });
+          confirmBar.appendChild(statusTxt); confirmBar.appendChild(goBtn);
+          const selectTr = (tid, label, activeBtn) => {
+            pendingChoice = tid;
+            ctrl.querySelectorAll('[data-sht]').forEach(el => el.classList.remove('border-amber-400', 'bg-amber-500/20'));
+            activeBtn.classList.add('border-amber-400', 'bg-amber-500/20');
+            statusTxt.textContent = `已選：${label}`;
+            confirmBar.classList.remove('hidden');
+          };
           (ap.targets || []).forEach(t => {
             const tb = document.createElement('button');
-            tb.type = 'button';
+            tb.type = 'button'; tb.dataset.sht = '1';
             tb.className = 'btn-ghost rounded-xl px-3.5 py-2 text-xs text-amber-100 hover:border-amber-400/60';
             tb.textContent = `傳給 ${t.seat}號 ${t.name}`;
-            tb.addEventListener('click', () => {
-              if (confirm(`確定把警徽移交給 ${t.seat}號 ${t.name} 嗎？`)) {
-                send({ type: 'player_action', targetId: t.id });
-              }
-            });
+            tb.addEventListener('click', () => selectTr(t.id, `移交給 ${t.seat}號 ${t.name}`, tb));
             ctrl.appendChild(tb);
           });
           const tear = document.createElement('button');
-          tear.type = 'button';
+          tear.type = 'button'; tear.dataset.sht = '1';
           tear.className = 'btn-crimson rounded-xl px-3.5 py-2 text-xs font-bold';
           tear.textContent = '💔 撕毀警徽';
-          tear.addEventListener('click', () => {
-            if (confirm('確定撕毀警徽（警徽流失）嗎？')) send({ type: 'player_action', targetId: 'tear' });
-          });
+          tear.addEventListener('click', () => selectTr('tear', '撕毀警徽（警徽流失）', tear));
           ctrl.appendChild(tear);
+          ctrl.appendChild(confirmBar);
         } else if (ap.kind === 'role_reveal') {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -1399,8 +1442,8 @@
         return `
           <div class="rounded-xl border p-3 ${p.isSpeaking ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50' : (p.alive ? 'border-white/15 bg-black/30' : 'border-white/5 bg-black/15 opacity-45 grayscale')}">
             <div class="flex items-center justify-between text-xs">
-              <span class="font-bold text-amber-100">${p.seat}號 ${p.name}${p.isOwner ? ' ★' : ''}${p.isBot ? ' 🤖' : ''}${p.idiotRevealed ? ' 🃏' : ''}${p.isSpeaking ? ' 🎙️' : ''}</span>
-              <span class="${p.isSpeaking ? 'text-amber-300 font-bold' : (p.alive ? 'text-emerald-300' : 'text-rose-300')}">${p.isSpeaking ? '發言中' : (p.alive ? '存活' : '出局')}</span>
+              <span class="font-bold text-amber-100">${p.seat}號 ${p.name}${p.isOwner ? ' ★' : ''}${p.isBot ? ' 🤖' : ''}${p.isSheriff ? ' 🎖️' : ''}${p.idiotRevealed ? ' 🃏' : ''}${p.isSpeaking ? ' 🎙️' : ''}</span>
+              <span class="flex items-center gap-1">${p.isSheriff ? '<span class="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">警長</span>' : ''}<span class="${p.isSpeaking ? 'text-amber-300 font-bold' : (p.alive ? 'text-emerald-300' : 'text-rose-300')}">${p.isSpeaking ? '發言中' : (p.alive ? '存活' : '出局')}</span></span>
             </div>
             ${rm ? `<div class="mt-1 text-[11px] font-semibold text-amber-200">${rm.name}</div>` : ''}
           </div>`;
@@ -1584,6 +1627,7 @@
     });
 
     document.getElementById('btnDebugFastTimers')?.addEventListener('click', () => send({ type: 'debug_fast_timers' }));
+    document.getElementById('btnDebugRestoreTimers')?.addEventListener('click', () => send({ type: 'debug_restore_timers' }));
     document.getElementById('btnDebugRevealToggle')?.addEventListener('click', () => send({ type: 'debug_toggle_reveal' }));
     document.getElementById('plDebugRoleSelect')?.addEventListener('change', (e) => send({ type: 'debug_set_role', role: e.target.value }));
 
