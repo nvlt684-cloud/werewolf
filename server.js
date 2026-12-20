@@ -165,7 +165,7 @@ function enterTransitionPause(room, phaseLabel, message, delaySec, onDone) {
   room._pendingTransitionFn = () => {
     room._pendingTransitionFn = null;
     room.transitionText = '';
-    if (room.status === 'playing' && !room.withHost) onDone(); // 主持人模式由主持人手動推進
+    if (room.status === 'playing') onDone(); // 主持人模式由主持人手動推進
   };
   room.phaseTimerId = setTimeout(() => {
     room.phaseTimerId = null;
@@ -496,7 +496,7 @@ function enterNightGap(room, delaySec, onDone) {
   room.phaseEndsAt = Date.now() + sec * 1000;
   room._pendingTransitionFn = () => {
     room._pendingTransitionFn = null;
-    if (room.status === 'playing' && !room.withHost) onDone();
+    if (room.status === 'playing') onDone();
   };
   room.phaseTimerId = setTimeout(() => {
     room.phaseTimerId = null;
@@ -529,7 +529,7 @@ function enterAutoNight(room) {
 }
 
 function advanceAutoNightIfReady(room, forceWolfTimeout = false) {
-  if (room.withHost || room.status !== 'playing') return;
+  if (room.status !== 'playing') return;
   const { thieves, ft, cupids, wilds, magicians, guards, dreamers, wolves, beauties, witches, seers, demons, silencers, crows, pipers } = getNightActorsNeeded(room);
 
   const isDone = () => {
@@ -1371,7 +1371,7 @@ function resolveAutoVotes(room) {
 // Automated Bot driver for fast debugging & single-user testing!
 function scheduleBotActions(room) {
   if (room.botTimerId) { clearTimeout(room.botTimerId); room.botTimerId = null; }
-  if (room.withHost || room.status !== 'playing') return;
+  if (room.status !== 'playing') return;
 
   const hasBots = room.players.some(p => p.isBot);
   if (!hasBots) return;
@@ -1584,7 +1584,7 @@ function scheduleBotActions(room) {
 }
 
 function buildActionPromptForPlayer(room, p) {
-  if (room.withHost || room.status !== 'playing') return null;
+  if (room.status !== 'playing') return null;
 
   if (room.autoPhase === 'night_gap') {
     return { kind: 'waiting', text: '🌙 天黑請閉眼，請保持安靜...' };
@@ -1952,6 +1952,34 @@ function buildPublicRoomState(room, viewer) {
       silenced: room.night.silencedId ? ((room.players.findIndex(x => x.id === room.night.silencedId) + 1) + '號') : '無',
       crow: room.night.crowTargetId ? ((room.players.findIndex(x => x.id === room.night.crowTargetId) + 1) + '號') : '無'
     } : null,
+    hostNightInfo: (isHostViewer && room.withHost && room.status === 'playing') ? (() => {
+      const seatName = (id) => {
+        if (!id) return '無';
+        const idx = room.players.findIndex(x => x.id === id);
+        return idx >= 0 ? `${idx + 1}號 ${room.players[idx].name}` : '無';
+      };
+      const n = room.night || {};
+      const seerChecks = Object.entries(n.seerResultById || {}).map(([pid, obj]) => `${seatName(pid)}：${obj && obj.text ? obj.text : ''}`);
+      return {
+        wolfTarget: seatName(n.wolfTargetId),
+        guardTarget: seatName(n.guardTargetId),
+        witchSaved: Boolean(n.witchSaved),
+        witchPoison: seatName(n.witchPoisonId),
+        seerChecks,
+        silenced: seatName(n.silencedId),
+        crow: seatName(n.crowTargetId),
+        dreamer: seatName(n.dreamerTargetId),
+        demonHunt: seatName(n.demonHuntTargetId),
+        beautyCharm: seatName(n.beautyCharmId),
+        magicianSwap: Array.isArray(n.magicianSwap) && n.magicianSwap.length === 2 ? `${seatName(n.magicianSwap[0])} ↔ ${seatName(n.magicianSwap[1])}` : '無',
+        piperTargets: Array.isArray(n.piperTargetIds) && n.piperTargetIds.length ? n.piperTargetIds.map(seatName).join('、') : '無',
+        fortune: Array.isArray(n.fortuneIds) && n.fortuneIds.length ? n.fortuneIds.map(seatName).join('、') : '無',
+        lovers: Array.isArray(room.lovers) && room.lovers.length === 2 ? `${seatName(room.lovers[0])} ♥ ${seatName(room.lovers[1])}` : '無',
+        wildIdol: seatName(room.wildChildIdolId),
+        thiefSpare: Array.isArray(room.thiefSpareCards) && room.thiefSpareCards.length ? room.thiefSpareCards.map(r => ROLE_NAMES[r] || r).join('、') : '無',
+        wolfChat: Array.isArray(room.wolfChat) ? room.wolfChat.slice(-15) : []
+      };
+    })() : null,
     debugInfo: (isOwnerViewer && room.debugUnlocked) ? {
       wolfTarget: room.night.wolfTargetId ? ((room.players.findIndex(x => x.id === room.night.wolfTargetId) + 1) + '號') : '無',
       guardTarget: room.night.guardTargetId ? ((room.players.findIndex(x => x.id === room.night.guardTargetId) + 1) + '號') : '無',
@@ -2109,7 +2137,7 @@ wss.on('connection', (ws) => {
           wolfChat: [],
           targetCount,
           counts: msg.counts ? sanitizeCounts(msg.counts) : defaultCounts(targetCount),
-          showAllToHost: false, antidoteUsed: false, poisonUsed: false,
+          showAllToHost: true, antidoteUsed: false, poisonUsed: false,
           lastGuardTargetId: null, lastExiledPlayer: null,
           logs: [], night: {}, votes: {}, pkCandidates: null,
           shotQueue: [], activeShooter: null, afterShotAction: null,
@@ -2351,7 +2379,7 @@ wss.on('connection', (ws) => {
         boundRoom.wolfChat = [];
         boundRoom.status = 'playing';
         boundRoom.round = 1;
-        boundRoom.showAllToHost = false;
+        boundRoom.showAllToHost = boundRoom.withHost;
         boundRoom.antidoteUsed = false;
         boundRoom.poisonUsed = false;
         boundRoom.lastGuardTargetId = null;
@@ -2370,14 +2398,13 @@ wss.on('connection', (ws) => {
         boundRoom.wolfChat = [];
         resetNightData(boundRoom);
 
-        if (boundRoom.withHost) boundRoom.phaseLabel = '已發牌・第 1 夜';
-        else startRoleReveal(boundRoom);
+        startRoleReveal(boundRoom);
         broadcastRoom(boundRoom);
         break;
       }
 
       case 'player_action': {
-        if (!boundRoom || boundRoom.withHost || boundRoom.status !== 'playing') return;
+        if (!boundRoom || boundRoom.status !== 'playing') return;
         const p = boundRoom.players.find(x => x.id === boundPlayerId);
         if (!p) return;
 
@@ -2692,9 +2719,9 @@ wss.on('connection', (ws) => {
       }
 
       case 'owner_force_next': {
-        if (!boundRoom || boundRoom.withHost || boundRoom.status !== 'playing') return;
+        if (!boundRoom || boundRoom.status !== 'playing') return;
         const me = boundPlayerId ? boundRoom.players.find(p => p.id === boundPlayerId) : null;
-        if (!me || !me.isOwner) return;
+        if (!boundIsHost && (!me || !me.isOwner)) return;
         if ((boundRoom.autoPhase === 'transition_pause' || boundRoom.autoPhase === 'night_gap') && typeof boundRoom._pendingTransitionFn === 'function') {
           const fn = boundRoom._pendingTransitionFn;
           clearPhaseTimer(boundRoom);
@@ -2824,7 +2851,7 @@ wss.on('connection', (ws) => {
         });
         boundRoom.status = 'playing';
         boundRoom.round = 1;
-        boundRoom.showAllToHost = false;
+        boundRoom.showAllToHost = boundRoom.withHost;
         boundRoom.antidoteUsed = false;
         boundRoom.poisonUsed = false;
         boundRoom.lastGuardTargetId = null;
@@ -2840,8 +2867,7 @@ wss.on('connection', (ws) => {
         boundRoom.lastAnnouncement = null;
         boundRoom.pendingLastWordIds = []; boundRoom.allowLastWordsForShot = false;
         resetNightData(boundRoom);
-        if (boundRoom.withHost) boundRoom.phaseLabel = '已重新發牌・第 1 夜';
-        else startRoleReveal(boundRoom);
+        startRoleReveal(boundRoom);
         broadcastRoom(boundRoom);
         break;
       }
