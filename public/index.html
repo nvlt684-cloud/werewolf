@@ -211,6 +211,7 @@
             <span id="hostRoomCode" class="font-mono text-3xl font-black tracking-widest text-amber-100">------</span>
             <button id="btnCopyInvite" type="button" class="btn-ghost rounded-lg px-3 py-1.5 text-xs text-amber-200">複製邀請連結</button>
             <button id="btnHostShowQR" type="button" class="btn-ghost rounded-lg px-3 py-1.5 text-xs text-amber-200">📱 二維碼</button>
+            <button id="btnHostOpenRoleCheat" type="button" class="btn-ghost rounded-lg px-3 py-1.5 text-xs text-amber-200 border border-amber-400/35">📖 角色速查</button>
           </div>
           <div id="hostPhaseBadge" class="mt-1 text-xs text-stone-300">等待玩家加入</div>
         </div>
@@ -218,6 +219,7 @@
           <span id="hostCountBadge" class="rounded-full border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-200">0 / 6 人</span>
           <button id="btnHostFillBots" type="button" class="btn-ghost rounded-xl px-3 py-2 text-xs text-cyan-200">🤖 補滿測試機器人</button>
           <button id="btnHostStart" type="button" class="btn-gold rounded-xl px-5 py-2 text-sm">開始發牌</button>
+          <button id="btnHostQuickRestart" type="button" class="btn-gold hidden rounded-xl px-4 py-2 text-xs">⚡ 再來一局（保留配置）</button>
           <button id="btnHostResetLobby" type="button" class="btn-ghost hidden rounded-xl px-4 py-2 text-xs">返回大廳重開</button>
           <button id="btnHostEndReveal" type="button" class="btn-ghost hidden rounded-xl px-4 py-2 text-xs text-amber-200">揭曉全員結束</button>
         </div>
@@ -236,6 +238,24 @@
               <button id="btnHostBalance" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-amber-200">依人數智慧配置</button>
               <button id="btnHostFillVillager" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-emerald-200">補齊平民</button>
               <button id="btnHostClearRoles" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs">歸零</button>
+              <div class="flex items-center gap-1.5 text-[11px] text-stone-300">
+                <span>發言</span>
+                <input id="hostSpeechSec" type="number" min="15" max="300" value="60" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
+                <span>秒・投票</span>
+                <input id="hostVoteSec" type="number" min="30" max="300" value="120" class="w-14 rounded-lg border border-white/15 bg-black/40 px-1.5 py-1 text-center text-xs text-amber-200 outline-none" />
+                <span>秒</span>
+              </div>
+              <label class="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-black/30 px-2.5 py-1 text-[11px] text-amber-200 cursor-pointer">
+                <input id="hostEnableSheriff" type="checkbox" class="accent-amber-400" />
+                <span>🎖️ 警長模式</span>
+              </label>
+              <div class="flex items-center gap-1.5 rounded-lg border border-rose-400/35 bg-black/30 px-2.5 py-1 text-[11px] text-rose-200">
+                <span>⚔️ 勝負</span>
+                <select id="hostWinMode" class="rounded bg-black/60 px-1.5 py-0.5 text-[11px] font-bold text-amber-200 outline-none">
+                  <option value="side">屠邊</option>
+                  <option value="city">屠城</option>
+                </select>
+              </div>
             </div>
           </div>
           <div id="hostRoleFilters" class="flex flex-wrap gap-1.5"></div>
@@ -265,6 +285,11 @@
             <button type="button" data-phase="天黑請閉眼" class="phase-btn btn-ghost rounded-lg px-2.5 py-1 text-[11px]">入夜</button>
             <button type="button" data-phase="天亮・自由發言" class="phase-btn btn-ghost rounded-lg px-2.5 py-1 text-[11px]">發言</button>
             <button type="button" data-phase="投票放逐階段" class="phase-btn btn-ghost rounded-lg px-2.5 py-1 text-[11px]">投票</button>
+            <button id="btnHostForceNext" type="button" class="btn-gold rounded-lg px-2.5 py-1 text-[11px] font-bold">⏭️ 推進下一步</button>
+          </div>
+          <div id="hostNightActionsBox" class="hidden rounded-xl border border-amber-400/35 bg-black/40 p-3 space-y-1.5 text-xs">
+            <div class="font-bold text-amber-200">🌙 本夜即時動作監看</div>
+            <div id="hostNightActionsList" class="grid gap-1 text-stone-200"></div>
           </div>
           <ol id="hostNightSteps" class="space-y-1.5 text-xs text-stone-300 list-decimal list-inside"></ol>
           <div id="hostWitchBox" class="border-t border-white/10 pt-3 flex gap-2">
@@ -653,7 +678,7 @@
       showView('view-host');
       const r = currentRoom;
       document.getElementById('hostRoomCode').textContent = r.code;
-      document.getElementById('hostPhaseBadge').textContent = r.phaseLabel;
+      document.getElementById('hostPhaseBadge').textContent = r.phaseLabel + '・' + (r.winMode === 'city' ? '屠城' : '屠邊') + (r.enableSheriff ? '・警長模式' : '');
       const selectedTotal = getCountsTotal(r.counts);
       document.getElementById('hostCountBadge').textContent = `已加入 ${r.players.length} 人／已配 ${selectedTotal} 張卡`;
 
@@ -662,6 +687,7 @@
       document.getElementById('hostPlayPanel').classList.toggle('hidden', inLobby);
       document.getElementById('btnHostStart').classList.toggle('hidden', !inLobby);
       document.getElementById('btnHostFillBots').classList.toggle('hidden', !inLobby || r.debugEnabled === false);
+      document.getElementById('btnHostQuickRestart').classList.toggle('hidden', r.status !== 'ended');
       document.getElementById('btnHostResetLobby').classList.toggle('hidden', inLobby);
       document.getElementById('btnHostEndReveal').classList.toggle('hidden', r.status !== 'playing');
 
@@ -679,6 +705,14 @@
               </div>`).join('')
           : '<div class="rounded-xl border border-dashed border-white/15 p-4 text-center text-xs text-stone-400">尚未有玩家加入，請複製邀請連結分享給朋友！</div>';
         lp.querySelectorAll('.kick-btn').forEach(b => b.addEventListener('click', () => send({ type: 'kick_player', playerId: b.dataset.kick })));
+        const hSp = document.getElementById('hostSpeechSec');
+        if (hSp) hSp.value = r.speechDurationSec || 60;
+        const hVt = document.getElementById('hostVoteSec');
+        if (hVt) hVt.value = r.voteDurationSec || 120;
+        const hSh = document.getElementById('hostEnableSheriff');
+        if (hSh) hSh.checked = Boolean(r.enableSheriff);
+        const hWm = document.getElementById('hostWinMode');
+        if (hWm) hWm.value = r.winMode === 'city' ? 'city' : 'side';
         renderRolePicker(document.getElementById('hostRoleFilters'), document.getElementById('hostRoleGrid'), r);
       } else {
         const pp = document.getElementById('hostPlayPlayers');
@@ -721,6 +755,40 @@
         if (rSet.has('hunter')) steps.push('獵人：確認白天死亡時要帶誰。');
         if (rSet.has('wolf_king')) steps.push('狼王：確認白天死亡時要帶誰。');
         steps.push('天亮：首日選警長 → 宣布死訊 → 個人發言 → 投票（平票PK）。');
+        const hnaBox = document.getElementById('hostNightActionsBox');
+        const hnaList = document.getElementById('hostNightActionsList');
+        if (hnaBox && hnaList && r.hostNightInfo) {
+          const info = r.hostNightInfo;
+          const rows = [
+            ['🐺 狼刀目標', info.wolfTarget],
+            ['🛡️ 守衛守護', info.guardTarget],
+            ['💊 女巫解藥', info.witchSaved ? '已救人' : '未用'],
+            ['☠️ 女巫毒藥', info.witchPoison],
+            ['🤫 禁言長老', info.silenced],
+            ['🐦‍⬛ 烏鴉詛咒', info.crow],
+            ['🌙 攝夢人', info.dreamer],
+            ['🏹 獵魔人', info.demonHunt],
+            ['💋 狼美人', info.beautyCharm],
+            ['🎩 魔術師', info.magicianSwap],
+            ['🪈 吹笛者', info.piperTargets],
+            ['🔭 占卜師', info.fortune],
+            ['💘 情侶', info.lovers],
+            ['👶 野孩子榜樣', info.wildIdol],
+            ['🃏 盜賊底牌', info.thiefSpare],
+          ].filter(([k, v]) => v && v !== '無' && v !== '未用');
+          if (Array.isArray(info.seerChecks) && info.seerChecks.length) {
+            info.seerChecks.forEach(s => rows.push(['🔮 查驗', s]));
+          }
+          if (Array.isArray(info.wolfChat) && info.wolfChat.length) {
+            info.wolfChat.forEach(m => rows.push(['💬 狼頻', `${m.sender || ''}：${m.text || ''}`]));
+          }
+          hnaBox.classList.remove('hidden');
+          hnaList.innerHTML = rows.length
+            ? rows.map(([k, v]) => `<div class="flex justify-between gap-2"><span class="text-stone-400">${k}</span><span class="font-semibold text-amber-100 text-right">${v}</span></div>`).join('')
+            : '<div class="text-stone-400">尚未有夜間動作紀錄（等待玩家手機操作中…）。</div>';
+        } else if (hnaBox) {
+          hnaBox.classList.add('hidden');
+        }
         document.getElementById('hostNightSteps').innerHTML = steps.map(s => `<li>${s}</li>`).join('');
 
         document.getElementById('hostWitchBox').classList.toggle('hidden', !rSet.has('witch'));
@@ -811,7 +879,7 @@
       const bigHint = document.getElementById('plBigTimerHint');
       if (plCountdownInterval) { clearInterval(plCountdownInterval); plCountdownInterval = null; }
       cdBadge.classList.add('hidden');
-      if (!r.withHost && r.phaseEndsAt && (r.autoPhase === 'night_wolf' || r.autoPhase === 'day_speak' || r.autoPhase === 'last_words' || r.autoPhase === 'day_vote' || r.autoPhase === 'hunter_shot')) {
+      if (r.phaseEndsAt && (r.autoPhase === 'night_wolf' || r.autoPhase === 'day_speak' || r.autoPhase === 'last_words' || r.autoPhase === 'day_vote' || r.autoPhase === 'hunter_shot')) {
         const updateCd = () => {
           const left = Math.max(0, Math.ceil((r.phaseEndsAt - Date.now()) / 1000));
           if (left >= 60) {
@@ -1401,7 +1469,7 @@
       }
 
       // Fade-to-black night overlay & wake-up alert (vibrate + screen glow + optional soft chime)
-      const isNightPhase = !r.withHost && r.status === 'playing' && String(r.autoPhase || '').startsWith('night_');
+      const isNightPhase = r.status === 'playing' && String(r.autoPhase || '').startsWith('night_');
       const isMyTurnNow = ap && ap.kind && ap.kind !== 'waiting' && ap.kind !== 'wolf_wait_speak';
       const overlayEl = document.getElementById('nightFadeOverlay');
       if (isNightPhase && !isMyTurnNow && !window._nightOverlayDismissed && !(currentMe && currentMe.canSpectate && currentMe.spectatorOn)) {
@@ -1510,7 +1578,7 @@
       }).join('');
 
       const logBox = document.getElementById('plLogBox');
-      if (!r.withHost && r.logs && r.logs.length) {
+      if (r.logs && r.logs.length) {
         logBox.classList.remove('hidden');
         const keyRe = /天亮|平安夜|出局|放逐|投票結果|自爆|決鬥|開槍|殉情|連帶|咆哮|禁言|詛咒|白癡|抵擋|失去技能|獲勝/;
         const filteredLogs = window._logKeyOnly ? r.logs.filter(l => keyRe.test(l.text)) : r.logs;
@@ -1756,6 +1824,24 @@
     document.getElementById('btnOpenRoleCheat')?.addEventListener('click', () => {
       renderRoleCheatModal();
       document.getElementById('roleCheatModal').classList.remove('hidden');
+    });
+    document.getElementById('btnHostForceNext')?.addEventListener('click', () => send({ type: 'owner_force_next' }));
+    document.getElementById('btnHostQuickRestart')?.addEventListener('click', () => send({ type: 'quick_restart' }));
+    document.getElementById('btnHostOpenRoleCheat')?.addEventListener('click', () => {
+      renderRoleCheatModal();
+      document.getElementById('roleCheatModal').classList.remove('hidden');
+    });
+    document.getElementById('hostSpeechSec')?.addEventListener('change', (e) => {
+      send({ type: 'update_config', speechDurationSec: Number(e.target.value) || 60 });
+    });
+    document.getElementById('hostVoteSec')?.addEventListener('change', (e) => {
+      send({ type: 'update_config', voteDurationSec: Number(e.target.value) || 120 });
+    });
+    document.getElementById('hostEnableSheriff')?.addEventListener('change', (e) => {
+      send({ type: 'update_config', enableSheriff: Boolean(e.target.checked) });
+    });
+    document.getElementById('hostWinMode')?.addEventListener('change', (e) => {
+      send({ type: 'update_config', winMode: e.target.value === 'city' ? 'city' : 'side' });
     });
     document.getElementById('btnCloseRoleCheat')?.addEventListener('click', () => {
       document.getElementById('roleCheatModal').classList.add('hidden');
