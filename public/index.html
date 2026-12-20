@@ -281,6 +281,7 @@
               <button id="btnHostTimerReset" type="button" class="btn-ghost rounded px-1.5 py-0.5 text-[10px]">重置</button>
             </div>
           </div>
+          <button id="btnHostNextStep" type="button" class="btn-gold w-full rounded-xl py-3 px-4 text-sm font-black shadow-lg">⏭️ 推進下一步</button>
           <div class="flex flex-wrap gap-1.5">
             <button type="button" data-phase="天黑請閉眼" class="phase-btn btn-ghost rounded-lg px-2.5 py-1 text-[11px]">入夜</button>
             <button type="button" data-phase="天亮・自由發言" class="phase-btn btn-ghost rounded-lg px-2.5 py-1 text-[11px]">發言</button>
@@ -755,6 +756,24 @@
         if (rSet.has('hunter')) steps.push('獵人：確認白天死亡時要帶誰。');
         if (rSet.has('wolf_king')) steps.push('狼王：確認白天死亡時要帶誰。');
         steps.push('天亮：首日選警長 → 宣布死訊 → 個人發言 → 投票（平票PK）。');
+        const nsBtn = document.getElementById('btnHostNextStep');
+        if (nsBtn) {
+          let label = r.hostNextLabel || '';
+          if (!label) {
+            if (r.autoPhase === 'role_reveal') label = '🌙 全員看完身分・開始第 1 夜（天黑請閉眼）';
+            else if (r.autoPhase === 'day_speak') label = '⏭️ 結束目前發言 / 下一位發言';
+            else if (r.autoPhase === 'day_vote') label = '⚖️ 結束投票・公布結果';
+            else if (r.autoPhase === 'last_words') label = '⏭️ 結束目前遺言';
+            else if (r.autoPhase === 'hunter_shot') label = '⏭️ 跳過開槍';
+            else if (String(r.autoPhase || '').startsWith('night_')) label = '😴 閉眼・結束目前角色（進入下一步）';
+            else if (r.autoPhase === 'sheriff_signup') label = '🎖️ 結束上警報名';
+            else if (r.autoPhase === 'sheriff_speech') label = '⏭️ 下一位警長競選發言';
+            else if (r.autoPhase === 'sheriff_vote') label = '⚖️ 結算警長投票';
+            else label = '⏭️ 推進下一步';
+          }
+          nsBtn.textContent = label;
+          nsBtn.classList.toggle('hidden', r.status !== 'playing');
+        }
         const hnaBox = document.getElementById('hostNightActionsBox');
         const hnaList = document.getElementById('hostNightActionsList');
         if (hnaBox && hnaList && r.hostNightInfo) {
@@ -1825,6 +1844,7 @@
       renderRoleCheatModal();
       document.getElementById('roleCheatModal').classList.remove('hidden');
     });
+    document.getElementById('btnHostNextStep')?.addEventListener('click', () => send({ type: 'owner_force_next' }));
     document.getElementById('btnHostForceNext')?.addEventListener('click', () => send({ type: 'owner_force_next' }));
     document.getElementById('btnHostQuickRestart')?.addEventListener('click', () => send({ type: 'quick_restart' }));
     document.getElementById('btnHostOpenRoleCheat')?.addEventListener('click', () => {
