@@ -155,18 +155,24 @@ function sanitizeCounts(raw) {
   return out;
 }
 
-function enterTransitionPause(room, phaseLabel, message, delaySec, onDone) {
+function enterTransitionPause(room, phaseLabel, message, delaySec, onDone, nextBtnLabel) {
   clearPhaseTimer(room);
   const sec = Math.max(2, Number(delaySec) || TIMING.transitionSec);
   room.autoPhase = 'transition_pause';
   room.phaseLabel = phaseLabel;
   room.transitionText = message;
-  room.phaseEndsAt = Date.now() + sec * 1000;
+  room.hostNextLabel = nextBtnLabel || `▶️ 繼續：${phaseLabel}`;
   room._pendingTransitionFn = () => {
     room._pendingTransitionFn = null;
+    room.hostNextLabel = '';
     room.transitionText = '';
-    if (room.status === 'playing') onDone(); // 主持人模式由主持人手動推進
+    if (room.status === 'playing') onDone();
   };
+  if (room.withHost) {
+    room.phaseEndsAt = null;
+    return;
+  }
+  room.phaseEndsAt = Date.now() + sec * 1000;
   room.phaseTimerId = setTimeout(() => {
     room.phaseTimerId = null;
     const fn = room._pendingTransitionFn;
@@ -487,17 +493,23 @@ function startRoleReveal(room) {
   }
 }
 
-function enterNightGap(room, delaySec, onDone) {
+function enterNightGap(room, delaySec, onDone, nextBtnLabel) {
   clearPhaseTimer(room);
   const sec = Math.max(2, Number(delaySec) || TIMING.nightStepGapSec);
   room.autoPhase = 'night_gap';
   room.phaseLabel = `第 ${room.round} 夜・天黑請閉眼`;
   room.transitionText = '';
-  room.phaseEndsAt = Date.now() + sec * 1000;
+  room.hostNextLabel = nextBtnLabel || '☀️ 天亮・公布昨夜結果';
   room._pendingTransitionFn = () => {
     room._pendingTransitionFn = null;
+    room.hostNextLabel = '';
     if (room.status === 'playing') onDone();
   };
+  if (room.withHost) {
+    room.phaseEndsAt = null;
+    return;
+  }
+  room.phaseEndsAt = Date.now() + sec * 1000;
   room.phaseTimerId = setTimeout(() => {
     room.phaseTimerId = null;
     const fn = room._pendingTransitionFn;
@@ -522,9 +534,9 @@ function enterAutoNight(room) {
       if (next.key === 'night_wolf') startWolfPhaseTimer(room);
       else startNightActionTimer(room);
       scheduleBotActions(room);
-    });
+    }, `👁️ 喚醒：${next.label}`);
   } else {
-    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room));
+    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room), '☀️ 天亮・公布昨夜結果');
   }
 }
 
@@ -596,9 +608,9 @@ function advanceAutoNightIfReady(room, forceWolfTimeout = false) {
       if (next.key === 'night_wolf') startWolfPhaseTimer(room);
       else startNightActionTimer(room);
       scheduleBotActions(room);
-    });
+    }, `👁️ 喚醒：${next.label}`);
   } else {
-    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room));
+    enterNightGap(room, TIMING.dawnGapSec, () => resolveAutoDawn(room), '☀️ 天亮・公布昨夜結果');
   }
 }
 
@@ -1930,6 +1942,7 @@ function buildPublicRoomState(room, viewer) {
     round: room.round,
     phaseLabel: room.phaseLabel,
     phaseEndsAt: room.phaseEndsAt,
+    hostNextLabel: (isHostViewer && room.withHost) ? (room.hostNextLabel || '') : '',
     lastAnnouncement: room.lastAnnouncement || null,
     currentSpeakerId: room.currentSpeakerId,
     currentSpeakerLabel: curSp ? `${room.players.indexOf(curSp) + 1}號 ${curSp.name}` : null,
