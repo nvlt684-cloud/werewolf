@@ -324,6 +324,13 @@
             <input id="plOwnerEnableSheriff" type="checkbox" class="accent-amber-400" />
             <span>🎖️ 警長模式</span>
           </label>
+          <div class="flex items-center gap-1.5 rounded-lg border border-rose-400/35 bg-black/30 px-2.5 py-1 text-[11px] text-rose-200">
+            <span>⚔️ 勝負</span>
+            <select id="plOwnerWinMode" class="rounded bg-black/60 px-1.5 py-0.5 text-[11px] font-bold text-amber-200 outline-none">
+              <option value="side">屠邊</option>
+              <option value="city">屠城</option>
+            </select>
+          </div>
           <button id="btnPlOwnerFillBots" type="button" class="btn-ghost rounded-lg px-2.5 py-1 text-xs text-cyan-200">🤖 補滿機器人</button>
           <button id="btnPlOwnerStart" type="button" class="btn-gold rounded-lg px-4 py-1 text-xs ml-auto">開始發牌</button>
         </div>
@@ -795,7 +802,7 @@
       const r = currentRoom;
       document.getElementById('plRoomCode').textContent = r.code;
       document.getElementById('plSeatLabel').textContent = currentMe ? `${currentMe.seat}號 ${currentMe.name}` : '';
-      document.getElementById('plModeTag').textContent = r.withHost ? '有主持人' : '無主持人・自動主持';
+      document.getElementById('plModeTag').textContent = (r.withHost ? '有主持人' : '無主持人・自動主持') + '・' + (r.winMode === 'city' ? '屠城' : '屠邊');
       document.getElementById('plPhaseLabel').textContent = r.phaseLabel + (r.readyProgress ? ` (${r.readyProgress.done}/${r.readyProgress.total})` : '');
       const cdBadge = document.getElementById('plCountdownBadge');
       const bigCard = document.getElementById('plBigTimerCard');
@@ -864,6 +871,8 @@
         document.getElementById('plOwnerVoteSec').value = r.voteDurationSec || 120;
         const shCb = document.getElementById('plOwnerEnableSheriff');
         if (shCb) shCb.checked = Boolean(r.enableSheriff);
+        const wmSel = document.getElementById('plOwnerWinMode');
+        if (wmSel) wmSel.value = r.winMode === 'city' ? 'city' : 'side';
         renderRolePicker(document.getElementById('plOwnerRoleFilters'), document.getElementById('plOwnerRoleGrid'), r);
       }
 
@@ -1603,6 +1612,9 @@
       });
       document.getElementById('plOwnerEnableSheriff')?.addEventListener('change', (e) => {
         send({ type: 'update_config', enableSheriff: Boolean(e.target.checked) });
+      });
+      document.getElementById('plOwnerWinMode')?.addEventListener('change', (e) => {
+        send({ type: 'update_config', winMode: e.target.value === 'city' ? 'city' : 'side' });
       });
       document.getElementById('btnPlOwnerStart').addEventListener('click', () => send({ type: 'start_game' }));
       document.getElementById('btnOwnerForceNext').addEventListener('click', () => send({ type: 'owner_force_next' }));
