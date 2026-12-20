@@ -208,6 +208,7 @@ function resetNightData(room) {
     witchPoisonId: null,
     silencedId: null,
     evilKnightSeerVictimId: null,
+    seerResultById: {},
     submitted: {}
   };
   room.votes = {};
@@ -509,6 +510,7 @@ function enterNightGap(room, delaySec, onDone) {
 
 function enterAutoNight(room) {
   clearPhaseTimer(room);
+  room.lastAnnouncement = null;
   resetNightData(room);
   notifyGravekeepers(room);
   const next = getNextNightPhase(room, null);
@@ -877,10 +879,12 @@ function resolveAutoDawn(room) {
 
   if (deaths.length === 0) {
     addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜是【平安夜】，無人死亡。`);
+    room.lastAnnouncement = { icon: '☀️', title: '昨夜是平安夜！', detail: '無人死亡，全員存活。', tone: 'peace' };
   } else {
     const labels = deaths.map(p => `${room.players.indexOf(p) + 1}號 ${p.name}`).join('、');
-    const lastWordNote = room.round === 1 ? '（第一夜出局者可留遺言）' : '（第二夜起出局無遺言）';
-    addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜出局玩家為【${labels}】${lastWordNote}。`);
+    const lastWordNote = room.round === 1 ? '第一夜出局者可留遺言' : '第二夜起出局無遺言';
+    addRoomLog(room, `☀️ 第 ${room.round} 天天亮：昨夜出局玩家為【${labels}】（${lastWordNote}）。`);
+    room.lastAnnouncement = { icon: '💀', title: `昨夜出局：${labels}`, detail: lastWordNote, tone: 'death' };
   }
 
   checkBearTamerRoar(room);
@@ -1312,9 +1316,11 @@ function resolveAutoVotes(room) {
     return;
   }
 
+  const voteDetailStr = details.join('、') || '無人投票';
   if (leaders.length !== 1 || maxVotes === 0) {
     room.lastExiledPlayer = null;
     addRoomLog(room, '⚖️ 平票或無人得票，本日無人被放逐，進入夜晚。');
+    room.lastAnnouncement = { icon: '⚖️', title: '平票或無人得票，無人出局！', detail: voteDetailStr, tone: 'tie' };
   } else {
     const exiled = room.players.find(p => p.id === leaders[0]);
     if (exiled) {
@@ -1325,6 +1331,7 @@ function resolveAutoVotes(room) {
         delete room.votes[exiled.id];
         room.lastExiledPlayer = null;
         addRoomLog(room, `🃏 【${eSeat}號 ${exiled.name}】翻牌為【白癡】，免於出局！（此後失去投票權，但保留發言權）`);
+        room.lastAnnouncement = { icon: '🃏', title: `${eSeat}號 ${exiled.name} 翻牌為白癡，免於出局！`, detail: `此後失去投票權，保留發言權｜${voteDetailStr}`, tone: 'idiot' };
       } else {
         exiled.alive = false;
         if (exiled.role === 'elder') { room.godsDisabled = true; addRoomLog(room, '⚠️ 老人被好人投票放逐！所有神職角色從此失去技能！'); }
@@ -1333,13 +1340,14 @@ function resolveAutoVotes(room) {
         room.lastExiledPlayer = { seat: eSeat, name: exiled.name, isWolf: isEffectiveWolf(room, exiled) };
         const fmtVotes = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
         addRoomLog(room, `⚖️ 【${eSeat}號 ${exiled.name}】以 ${fmtVotes(maxVotes)} 票被放逐出局（可留最後遺言）！`);
+        room.lastAnnouncement = { icon: '⚖️', title: `${eSeat}號 ${exiled.name} 被放逐出局！`, detail: `得 ${fmtVotes(maxVotes)} 票｜${voteDetailStr}`, tone: 'exile' };
         if (checkSideKillWin(room)) return;
         if (exiled.role === 'hunter' || exiled.role === 'wolf_king') {
-          enterTransitionPause(room, '投票結果揭曉・準備開槍', `投票結果已出爐（${eSeat}號出局），稍後進入開槍階段...`, 5,
+          enterTransitionPause(room, '投票結果揭曉・準備開槍', `投票結果已出爐（${eSeat}號出局），稍後進入開槍階段...`, 8,
             () => { room._shotFromNight = false; startHunterShotQueue(room, [exiled.id], 'night', [exiled.id], true); });
           return;
         }
-        enterTransitionPause(room, '投票結果揭曉・準備遺言', `投票結果已出爐（${eSeat}號出局），稍後進入遺言階段...`, 5,
+        enterTransitionPause(room, '投票結果揭曉・準備遺言', `投票結果已出爐（${eSeat}號出局），稍後進入遺言階段...`, 8,
           () => maybeStartSheriffTransfer(room, [exiled.id], () => startLastWordsQueue(room, [exiled.id], 'night')));
         return;
       }
@@ -1348,7 +1356,7 @@ function resolveAutoVotes(room) {
 
   room.crowCursedId = null;
   if (checkSideKillWin(room)) return;
-  enterTransitionPause(room, '投票結果揭曉・即將入夜', '請查看上方投票結果，稍後將進入夜晚...', TIMING.transitionSec,
+  enterTransitionPause(room, '投票結果揭曉・即將入夜', '請查看上方投票結果，稍後將進入夜晚...', 8,
     () => { room.round += 1; enterAutoNight(room); });
 }
 
@@ -1819,6 +1827,16 @@ function buildActionPromptForPlayer(room, p) {
   }
   if (room.autoPhase === 'night_seer' && (p.role === 'seer' || p.role === 'psychic')) {
     if (room.night.submitted[p.id]) return { kind: 'waiting', text: '已查驗完畢，等待下一階段...' };
+    const seerRes = room.night.seerResultById && room.night.seerResultById[p.id];
+    if (seerRes) {
+      return {
+        kind: 'night_seer_result',
+        title: p.role === 'psychic' ? '通靈師查驗結果' : '預言家查驗結果',
+        resultText: seerRes.text,
+        isWolf: Boolean(seerRes.isWolf),
+        isPsychic: p.role === 'psychic'
+      };
+    }
     return {
       kind: 'night_seer', title: p.role === 'psychic' ? '通靈師查驗' : '預言家查驗',
       desc: '請選擇一名玩家查驗身分（查驗隱狼顯示為好人）：',
@@ -1904,6 +1922,7 @@ function buildPublicRoomState(room, viewer) {
     round: room.round,
     phaseLabel: room.phaseLabel,
     phaseEndsAt: room.phaseEndsAt,
+    lastAnnouncement: room.lastAnnouncement || null,
     currentSpeakerId: room.currentSpeakerId,
     currentSpeakerLabel: curSp ? `${room.players.indexOf(curSp) + 1}號 ${curSp.name}` : null,
     speechDurationSec: room.speechDurationSec,
@@ -2335,6 +2354,7 @@ wss.on('connection', (ws) => {
         boundRoom.lastWordsAfter = null;
         boundRoom.pendingLastWordIds = [];
         boundRoom.allowLastWordsForShot = false;
+        boundRoom.lastAnnouncement = null;
         boundRoom.logs = [];
         boundRoom.wolfChat = [];
         resetNightData(boundRoom);
@@ -2553,15 +2573,37 @@ wss.on('connection', (ws) => {
           return broadcastRoom(boundRoom);
         }
         if (boundRoom.autoPhase === 'night_seer' && (p.role === 'seer' || p.role === 'psychic')) {
+          boundRoom.night.seerResultById = boundRoom.night.seerResultById || {};
+          if (msg.action === 'seer_ack') {
+            boundRoom.night.submitted[p.id] = true;
+            advanceAutoNightIfReady(boundRoom);
+            return broadcastRoom(boundRoom);
+          }
+          if (boundRoom.night.seerResultById[p.id]) {
+            return broadcastRoom(boundRoom);
+          }
           if (boundRoom.players.some(x => x.id === msg.targetId && x.role === 'evil_knight') && !boundRoom.evilKnightCounterUsed) { boundRoom.evilKnightCounterUsed = true; boundRoom.night.evilKnightSeerVictimId = p.id; }
           const t = boundRoom.players.find(x => x.id === msg.targetId);
           if (t) {
             const seat = boundRoom.players.indexOf(t) + 1;
+            const isWolf = WOLF_ROLES.has(t.role) && t.role !== 'hidden_wolf';
             const resText = p.role === 'psychic'
               ? `${seat}號 ${t.name} 的身分是【${ROLE_NAMES[t.role] || t.role}】`
-              : `${seat}號 ${t.name} 是【${(WOLF_ROLES.has(t.role) && t.role !== 'hidden_wolf') ? '狼人' : '好人'}】`;
+              : `${seat}號 ${t.name} 是【${isWolf ? '狼人' : '好人'}】`;
             p.seerResults.push(resText);
-            safeSend(ws, { type: 'notice', message: `查驗結果：${resText}` });
+            boundRoom.night.seerResultById[p.id] = { text: resText, isWolf };
+            clearPhaseTimer(boundRoom);
+            const ackSec = 10;
+            boundRoom.phaseEndsAt = Date.now() + ackSec * 1000;
+            const seerId = p.id;
+            boundRoom.phaseTimerId = setTimeout(() => {
+              boundRoom.phaseTimerId = null;
+              if (boundRoom.status !== 'playing' || boundRoom.autoPhase !== 'night_seer') return;
+              boundRoom.night.submitted[seerId] = true;
+              advanceAutoNightIfReady(boundRoom);
+              broadcastRoom(boundRoom);
+            }, ackSec * 1000);
+            return broadcastRoom(boundRoom);
           }
           boundRoom.night.submitted[p.id] = true;
           advanceAutoNightIfReady(boundRoom);
@@ -2784,6 +2826,7 @@ wss.on('connection', (ws) => {
         boundRoom.sheriffCandidates = []; boundRoom.sheriffSignupDone = []; boundRoom.sheriffVotes = {};
         boundRoom.sheriffPkCandidates = null; boundRoom.sheriffSpeakerIdx = 0; boundRoom.sheriffSpeakOrder = 'normal'; boundRoom._afterSheriffTransfer = null; boundRoom._shotFromNight = false; boundRoom.lastSilencedId = null; boundRoom.magicianSwappedIds = []; boundRoom.fortuneUsed = false; boundRoom.evilKnightCounterUsed = false;
         boundRoom.lastWordsQueue = []; boundRoom.lastWordsIdx = 0; boundRoom.lastWordsAfter = null;
+        boundRoom.lastAnnouncement = null;
         boundRoom.pendingLastWordIds = []; boundRoom.allowLastWordsForShot = false;
         resetNightData(boundRoom);
         if (boundRoom.withHost) boundRoom.phaseLabel = '已重新發牌・第 1 夜';
@@ -2825,6 +2868,7 @@ wss.on('connection', (ws) => {
         boundRoom.sheriffId = null; boundRoom.sheriffLost = false; boundRoom.sheriffDone = false;
         boundRoom.sheriffCandidates = []; boundRoom.sheriffSignupDone = []; boundRoom.sheriffVotes = {};
         boundRoom.sheriffPkCandidates = null; boundRoom.sheriffSpeakerIdx = 0; boundRoom.sheriffSpeakOrder = 'normal'; boundRoom._afterSheriffTransfer = null; boundRoom._shotFromNight = false; boundRoom.lastSilencedId = null; boundRoom.magicianSwappedIds = []; boundRoom.fortuneUsed = false; boundRoom.evilKnightCounterUsed = false;
+        boundRoom.lastAnnouncement = null;
         boundRoom.logs = [];
         resetNightData(boundRoom);
         boundRoom.players.forEach(p => { p.role = null; p.alive = true; p.idiotRevealed = false; p.loverDiedNoSkill = false; p.spectatorOn = false; p.seerResults = []; });
